@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2563eb" />
+  <title>이걸로 · 결제 전 5초 추천</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-512.png" />
+  <link rel="apple-touch-icon" href="./icon-512.png" />
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen pb-20 select-none">
+
+  <!-- 상단 헤더 -->
+  <header class="sticky top-0 z-20 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <img src="./icon-512.png" alt="이걸로" class="w-7 h-7 rounded-lg object-cover shadow-sm" />
+      <h1 class="text-lg font-extrabold tracking-tight text-slate-900">이걸로</h1>
+    </div>
+    <button id="btn-gps-refresh" class="text-xs font-semibold px-2.5 py-1.5 rounded-full bg-blue-50 text-blue-700 active:scale-95">
+      위치 새로고침
+    </button>
+  </header>
+
+  <!-- 화면 1: 5초 컷 홈 -->
+  <main id="view-home" class="max-w-md mx-auto p-4 space-y-5">
+    <!-- GPS 자동 추정 배너 -->
+    <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-xs font-bold text-blue-600">지금 여기 계신가요?</span>
+        <span id="gps-status" class="text-[11px] text-slate-400">위치 확인 중...</span>
+      </div>
+      <div id="nearby-list" class="flex flex-wrap gap-2"></div>
+    </section>
+
+    <!-- 초성·상호 검색창 -->
+    <section class="relative">
+      <input
+        id="search-input"
+        type="text"
+        placeholder="상호명 또는 초성 입력 (예: ㅅㅌ, 이마트)"
+        class="w-full px-4 py-3.5 rounded-2xl bg-white border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+      />
+      <div id="search-results" class="hidden absolute left-0 right-0 mt-1 bg-white rounded-2xl shadow-lg border border-slate-200 overflow-hidden z-30"></div>
+    </section>
+
+    <!-- 내 혜택 브랜드 & 보유 기프티콘 1탭 -->
+    <section>
+      <h2 class="text-xs font-bold text-slate-500 mb-2.5">내 혜택 · 기프티콘 바로가기</h2>
+      <div id="my-brands-grid" class="flex flex-wrap gap-2"></div>
+    </section>
+
+    <!-- 핵심 업종 1탭 -->
+    <section>
+      <h2 class="text-xs font-bold text-slate-500 mb-2.5">업종으로 1초 조회</h2>
+      <div id="category-grid" class="grid grid-cols-4 gap-2"></div>
+    </section>
+  </main>
+
+  <!-- 화면 2: 내 지갑 & 슬라이더 설정 -->
+  <main id="view-wallet" class="hidden max-w-md mx-auto p-4 space-y-5">
+    <section id="local-currency-section" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-4"></section>
+    <section id="pay-promo-section" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3"></section>
+    <section id="cards-section" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3"></section>
+    <section id="mileage-section" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3"></section>
+
+    <button id="btn-reset-demo" class="w-full py-3 rounded-xl text-xs font-semibold text-slate-500 bg-slate-200 active:scale-95">
+      테스트 데이터 초기화
+    </button>
+  </main>
+
+  <!-- 화면 3: 추천 결과 바텀시트 오버레이 -->
+  <div id="result-sheet" class="hidden fixed inset-0 z-40 bg-slate-900/50 flex items-end justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-3xl max-h-[88vh] overflow-y-auto p-5 space-y-4">
+      <div class="flex items-start justify-between">
+        <div>
+          <span id="res-category-badge" class="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600"></span>
+          <h2 id="res-merchant-title" class="text-xl font-extrabold mt-1"></h2>
+        </div>
+        <button id="btn-close-sheet" class="px-3 py-1.5 text-sm font-bold text-slate-500 bg-slate-100 rounded-xl">닫기</button>
+      </div>
+
+      <!-- 선택적 금액 입력 + 빠른 칩 -->
+      <div class="space-y-2">
+        <div class="flex gap-2">
+          <input id="res-amount-input" type="number" inputmode="numeric" placeholder="금액 미입력 시 구간별 추천"
+            class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+          <button id="btn-clear-amount" class="px-3 py-2 text-xs font-bold rounded-xl bg-slate-100 text-slate-600">초기화</button>
+        </div>
+        <div class="flex gap-1.5 overflow-x-auto">
+          <button data-chip="5000" class="amt-chip px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold shrink-0">5천원</button>
+          <button data-chip="10000" class="amt-chip px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold shrink-0">1만원</button>
+          <button data-chip="15000" class="amt-chip px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold shrink-0">1.5만원</button>
+          <button data-chip="30000" class="amt-chip px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold shrink-0">3만원</button>
+          <button data-chip="50000" class="amt-chip px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-semibold shrink-0">5만원</button>
+        </div>
+      </div>
+
+      <!-- 추천 결과 본문 -->
+      <div id="res-body" class="space-y-3"></div>
+    </div>
+  </div>
+
+  <!-- 하단 네비게이션 -->
+  <nav class="fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-slate-200">
+    <div class="max-w-md mx-auto grid grid-cols-2">
+      <button id="tab-home" class="py-3.5 text-sm font-bold text-blue-600 border-t-2 border-blue-600">결제 추천</button>
+      <button id="tab-wallet" class="py-3.5 text-sm font-bold text-slate-400 border-t-2 border-transparent">내 지갑 · 설정</button>
+    </div>
+  </nav>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
