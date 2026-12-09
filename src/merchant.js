@@ -46,75 +46,6 @@ export function getCategoryLabel(catId) {
   return CATEGORY_LABELS[catId] || catId || "기타";
 }
 
-// 하이픈·공백·언더바 및 흔한 AI 파싱 오타를 표준 ID로 통합
-const BRAND_ALIASES = {
-  shinssegaedutyfree: "shinsegaedutyfree",
-  shinsegae_dutyfree: "shinsegaedutyfree",
-  shilla_dutyfree: "shilladutyfree",
-  lotte_dutyfree: "lottedutyfree",
-  korean_air: "koreanair",
-  asiana: "asianaair",
-  asiana_air: "asianaair",
-  asianair: "asianaair",
-  jin_air: "jinair",
-  jeju_air: "jejuair",
-  hana_tour: "hanatour",
-  hotels_com: "hotelscom",
-  ssg: "ssgcom",
-  ssg_com: "ssgcom",
-  lotte_on: "lotteon",
-  the_hyundai: "thehyundai",
-  thehyundai_com: "thehyundai",
-  lotte_department: "lotte_department",
-  lottedepartment: "lotte_department",
-  shinsegae_department: "shinsegae_department",
-  shinsegaedepartment: "shinsegae_department",
-  hyundai_department: "hyundai_department",
-  hyundaidepartment: "hyundai_department",
-  shinsegae_simon: "shinsegae_simon",
-  shinsegaesimon: "shinsegae_simon",
-  hyundai_premium_outlet: "hyundai_premium_outlet",
-  hyundaipremiumoutlet: "hyundai_premium_outlet",
-  lotte_premium_outlet: "lotte_premium_outlet",
-  lottepremiumoutlet: "lotte_premium_outlet",
-  emart_traders: "traders",
-  lotte_mart: "lottemart",
-  sk_energy: "sk_energy",
-  skenergy: "sk_energy",
-  gs_caltex: "gscaltex",
-  s_oil: "soil",
-  hd_oilbank: "hd_oilbank",
-  hdoilbank: "hd_oilbank",
-  hyundai_oilbank: "hd_oilbank",
-  altteul_gas: "altteul_oil",
-  disney_plus: "disneyplus",
-  youtube_premium: "youtube",
-  kakao_t: "kakaot",
-  kakaotaxi: "kakaot",
-  uber_taxi: "ut",
-  baedal_minjok: "baemin",
-  baedalminjok: "baemin",
-  mega_coffee: "mega_coffee",
-  megacoffee: "mega_coffee",
-  twosome_place: "twosome",
-  olive_young: "oliveyoung",
-  seven_eleven: "seveneleven",
-  emart_24: "emart24",
-  market_kurly: "kurly",
-};
-
-export function normalizeBrandId(rawId = "") {
-  const cleaned = String(rawId || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_");
-  if (!cleaned) return "";
-  if (BRAND_ALIASES[cleaned]) return BRAND_ALIASES[cleaned];
-  const compact = cleaned.replace(/_/g, "");
-  if (BRAND_ALIASES[compact]) return BRAND_ALIASES[compact];
-  return cleaned;
-}
-
 // priority: 홈 화면 기본 노출 우선순위 (높을수록 오프라인/고빈도 생활 제휴처)
 export const BRAND_DICTIONARY = [
   // 카페
@@ -201,6 +132,72 @@ export const BRAND_DICTIONARY = [
   { brandId: "spotify", name: "스포티파이", category: "ott", priority: 15, keywords: ["스포티파이", "spotify"] },
 ];
 
+// 구분자(_, -, 공백)를 모두 제거한 compact 키 기준으로 AI 변형·오타를 표준 ID로 통합
+const COMPACT_DICT_MAP = new Map(
+  BRAND_DICTIONARY.map((b) => [b.brandId.replace(/_/g, ""), b.brandId])
+);
+
+const COMPACT_BRAND_ALIASES = {
+  // 항공·면세
+  koreanairlines: "koreanair",
+  asiana: "asianaair",
+  asianair: "asianaair",
+  asianaairlines: "asianaair",
+  jinairlines: "jinair",
+  jejuairlines: "jejuair",
+  shinssegaedutyfree: "shinsegaedutyfree",
+  shilladuty: "shilladutyfree",
+  lotteduty: "lottedutyfree",
+  shinsegaeduty: "shinsegaedutyfree",
+
+  // 백화점·아울렛·온라인몰
+  lottedept: "lotte_department",
+  lottedeptstore: "lotte_department",
+  lottedepartmentstore: "lotte_department",
+  shinsegaedept: "shinsegae_department",
+  shinsegaedeptstore: "shinsegae_department",
+  shinsegaedepartmentstore: "shinsegae_department",
+  hyundaidept: "hyundai_department",
+  hyundaideptstore: "hyundai_department",
+  hyundaidepartmentstore: "hyundai_department",
+  thehyundaihd: "thehyundai",
+  thehyundaicom: "thehyundai",
+  thehyundaidept: "hyundai_department",
+  ssg: "ssgcom",
+  marketkurly: "kurly",
+
+  // 마트·주유
+  emarttraders: "traders",
+  traderswholesaleclub: "traders",
+  hyundaioilbank: "hd_oilbank",
+  hdhyundaioilbank: "hd_oilbank",
+  altteulgas: "altteul_oil",
+  altteul: "altteul_oil",
+
+  // 교통·배달·카페·OTT
+  kakaotaxi: "kakaot",
+  ubertaxi: "ut",
+  uber: "ut",
+  baedalminjok: "baemin",
+  twosomeplace: "twosome",
+  youtubepremium: "youtube",
+  youtubemusic: "youtube",
+  wave: "wavve",
+};
+
+export function normalizeBrandId(rawId = "") {
+  const cleaned = String(rawId || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (!cleaned) return "";
+
+  const compact = cleaned.replace(/_/g, "");
+  if (COMPACT_BRAND_ALIASES[compact]) return COMPACT_BRAND_ALIASES[compact];
+  if (COMPACT_DICT_MAP.has(compact)) return COMPACT_DICT_MAP.get(compact);
+  return cleaned;
+}
+
 export const CORE_CATEGORIES = [
   { id: "cafe", label: "카페" },
   { id: "restaurant", label: "식당" },
@@ -231,7 +228,7 @@ export function resolveBrandInfo(rawBrandId, customLabelMap = {}, fallbackCatego
   if (dict) {
     return {
       brandId: dict.brandId,
-      name: customLabelMap[normId] || customLabelMap[rawBrandId] || dict.name,
+      name: dict.name,
       category: dict.category,
       priority: dict.priority ?? 50,
     };
