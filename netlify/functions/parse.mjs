@@ -1,13 +1,14 @@
 // netlify/functions/parse.mjs
-const CARD_MODELS = [
-  "gemini-3.7-flash",
-  "gemini-flash-lite-latest",
-  "gemini-3.8-flash",
+const CARD_TARGETS = [
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "LOW" },
+  { model: "gemini-3.6-flash", thinkingLevel: "LOW" },
+  { model: "gemini-3.1-flash-lite", thinkingLevel: "LOW" },
 ];
 
-const GIFTICON_MODELS = [
-  "gemini-flash-lite-latest",
-  "gemini-3.7-flash",
+const GIFTICON_TARGETS = [
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-2.5-flash-lite", thinkingLevel: null },
 ];
 
 const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON 데이터로 변환하는 금융 데이터 파서입니다.
@@ -106,6 +107,44 @@ const GIFTICON_SCHEMA = {
   },
 };
 
+function resolveMimeType(rawMimeType, cleanBase64) {
+  if (cleanBase64.startsWith("JVBERi0")) return "application/pdf";
+  if (cleanBase64.startsWith("/9j/")) return "image/jpeg";
+  if (cleanBase64.startsWith("iVBORw0KGgo")) return "image/png";
+  if (cleanBase64.startsWith("UklGR")) return "image/webp";
+  return rawMimeType;
+}
+
+function buildPayload({ isCard, mimeType, cleanBase64, thinkingLevel }) {
+  const generationConfig = {
+    responseMimeType: "application/json",
+    responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
+  };
+
+  if (thinkingLevel) {
+    generationConfig.thinkingConfig = { thinkingLevel };
+  }
+
+  return {
+    systemInstruction: {
+      parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
+    },
+    contents: [
+      {
+        parts: [
+          { inlineData: { mimeType, data: cleanBase64 } },
+          {
+            text: isCard
+              ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항을 간결하게 JSON으로 추출하십시오."
+              : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
+          },
+        ],
+      },
+    ],
+    generationConfig,
+  };
+}
+
 async function callGemini({ apiKey, model, payload, timeoutMs }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -136,8 +175,8 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
     }
 
     if (!res.ok) {
-      const msg = data?.error?.message || rawBody.slice(0, 200);
-      const retryable = [404, 429, 500, 502, 503, 504].includes(res.status);
+      const msg = (data?.error?.message || rawBody).slice(0, 120);
+      const retryable = [400, 404, 429, 500, 502, 503, 504].includes(res.status);
       return { ok: false, status: res.status, retryable, message: msg };
     }
 
@@ -160,42 +199,11 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
       ok: false,
       status: isTimeout ? 504 : 502,
       retryable: true,
-      message: isTimeout ? `${Math.round(timeoutMs / 1000)}초 응답 시간 초과` : err.message,
+      message: isTimeout ? `${Math.round(timeoutMs / 1000)}초 초과` : err.message,
     };
   } finally {
     clearTimeout(timer);
   }
-}
-
-function buildPayload({ isCard, mimeType, cleanBase64, disableThinking }) {
-  const generationConfig = {
-    temperature: 0.1,
-    responseMimeType: "application/json",
-    responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
-  };
-
-  if (disableThinking) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-
-  return {
-    systemInstruction: {
-      parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
-    },
-    contents: [
-      {
-        parts: [
-          { inlineData: { mimeType, data: cleanBase64 } },
-          {
-            text: isCard
-              ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항을 간결하게 JSON으로 추출하십시오."
-              : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
-          },
-        ],
-      },
-    ],
-    generationConfig,
-  };
 }
 
 export default async (req) => {
@@ -222,46 +230,48 @@ export default async (req) => {
 
     const { mode, mimeType, base64Data } = await req.json();
 
-    if (!["card", "gifticon"].includes(mode) || !mimeType || !base64Data) {
+    if (!["card", "gifticon"].includes(mode) || !base64Data) {
       return new Response(
-        JSON.stringify({ error: "mode('card'|'gifticon'), mimeType, base64Data가 필요합니다." }),
+        JSON.stringify({ error: "mode('card'|'gifticon')와 base64Data가 필요합니다." }),
         { status: 400, headers }
       );
     }
 
-    const cleanBase64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
+    const cleanBase64 = (base64Data.includes(",") ? base64Data.split(",")[1] : base64Data)
+      .replace(/\s+/g, "");
+    const safeMimeType = resolveMimeType(mimeType, cleanBase64);
+    const sizeKB = Math.round((cleanBase64.length * 3) / 4 / 1024);
+
+    if (!safeMimeType) {
+      return new Response(
+        JSON.stringify({ error: "지원하지 않는 파일 형식(mimeType 누락)입니다." }),
+        { status: 400, headers }
+      );
+    }
+
     const isCard = mode === "card";
-    const models = isCard ? CARD_MODELS : GIFTICON_MODELS;
+    const targets = isCard ? CARD_TARGETS : GIFTICON_TARGETS;
     const startedAt = Date.now();
     const MAX_TOTAL_MS = 25000;
     const errors = [];
 
-    for (let i = 0; i < models.length; i++) {
-      const model = models[i];
-      const elapsed = Date.now() - startedAt;
-      const remaining = MAX_TOTAL_MS - elapsed;
+    for (let i = 0; i < targets.length; i++) {
+      const { model, thinkingLevel } = targets[i];
+      const remaining = MAX_TOTAL_MS - (Date.now() - startedAt);
       if (remaining < 4000) break;
 
-      const timeoutMs = Math.min(i === 0 ? 12000 : 11000, remaining);
-      let result = await callGemini({
+      const timeoutMs = Math.min(i === 0 ? 14000 : 10000, remaining);
+      const result = await callGemini({
         apiKey,
         model,
-        payload: buildPayload({ isCard, mimeType, cleanBase64, disableThinking: true }),
+        payload: buildPayload({
+          isCard,
+          mimeType: safeMimeType,
+          cleanBase64,
+          thinkingLevel,
+        }),
         timeoutMs,
       });
-
-      // 모델이 thinkingBudget 파라미터를 지원하지 않아 400이 난 경우 옵션 제거 후 즉시 재시도
-      if (!result.ok && result.status === 400 && /thinking/i.test(result.message)) {
-        const retryRemaining = MAX_TOTAL_MS - (Date.now() - startedAt);
-        if (retryRemaining >= 4000) {
-          result = await callGemini({
-            apiKey,
-            model,
-            payload: buildPayload({ isCard, mimeType, cleanBase64, disableThinking: false }),
-            timeoutMs: Math.min(11000, retryRemaining),
-          });
-        }
-      }
 
       if (result.ok) {
         return new Response(
@@ -278,7 +288,7 @@ export default async (req) => {
 
     return new Response(
       JSON.stringify({
-        error: `AI 분석 실패: ${errors.join(" → ")}`,
+        error: `[${safeMimeType}, ${sizeKB}KB] ${errors.join(" → ")}`,
       }),
       { status: 503, headers }
     );
