@@ -1,6 +1,14 @@
 // netlify/functions/parse.mjs
-const MODEL_CARD = "gemini-3.8-flash";
-const MODEL_GIFTICON = "gemini-3.5-flash-lite";
+const CARD_MODELS = [
+  "gemini-3.7-flash",
+  "gemini-flash-lite-latest",
+  "gemini-3.8-flash",
+];
+
+const GIFTICON_MODELS = [
+  "gemini-flash-lite-latest",
+  "gemini-3.7-flash",
+];
 
 const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON 데이터로 변환하는 금융 데이터 파서입니다.
 [규칙]
@@ -98,6 +106,98 @@ const GIFTICON_SCHEMA = {
   },
 };
 
+async function callGemini({ apiKey, model, payload, timeoutMs }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    const rawBody = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      return {
+        ok: false,
+        status: res.status || 502,
+        retryable: true,
+        message: `비정상 응답 [HTTP ${res.status}]`,
+      };
+    }
+
+    if (!res.ok) {
+      const msg = data?.error?.message || rawBody.slice(0, 200);
+      const retryable = [404, 429, 500, 502, 503, 504].includes(res.status);
+      return { ok: false, status: res.status, retryable, message: msg };
+    }
+
+    const candidate = data.candidates?.[0];
+    const rawText = candidate?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      const reason = candidate?.finishReason || data.promptFeedback?.blockReason || "EMPTY";
+      return {
+        ok: false,
+        status: 502,
+        retryable: true,
+        message: `응답 본문 비어 있음 (${reason})`,
+      };
+    }
+
+    return { ok: true, parsed: JSON.parse(rawText), model };
+  } catch (err) {
+    const isTimeout = err.name === "AbortError";
+    return {
+      ok: false,
+      status: isTimeout ? 504 : 502,
+      retryable: true,
+      message: isTimeout ? `${Math.round(timeoutMs / 1000)}초 응답 시간 초과` : err.message,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildPayload({ isCard, mimeType, cleanBase64, disableThinking }) {
+  const generationConfig = {
+    temperature: 0.1,
+    responseMimeType: "application/json",
+    responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
+  };
+
+  if (disableThinking) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  return {
+    systemInstruction: {
+      parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
+    },
+    contents: [
+      {
+        parts: [
+          { inlineData: { mimeType, data: cleanBase64 } },
+          {
+            text: isCard
+              ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항을 간결하게 JSON으로 추출하십시오."
+              : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
+          },
+        ],
+      },
+    ],
+    generationConfig,
+  };
+}
+
 export default async (req) => {
   const headers = { "Content-Type": "application/json; charset=utf-8" };
 
@@ -131,65 +231,61 @@ export default async (req) => {
 
     const cleanBase64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
     const isCard = mode === "card";
-    const model = isCard ? MODEL_CARD : MODEL_GIFTICON;
+    const models = isCard ? CARD_MODELS : GIFTICON_MODELS;
+    const startedAt = Date.now();
+    const MAX_TOTAL_MS = 25000;
+    const errors = [];
 
-    const payload = {
-      systemInstruction: {
-        parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
-      },
-      contents: [
-        {
-          parts: [
-            { inlineData: { mimeType, data: cleanBase64 } },
-            {
-              text: isCard
-                ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항을 JSON으로 추출하십시오."
-                : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-        responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
-      },
-    };
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      const elapsed = Date.now() - startedAt;
+      const remaining = MAX_TOTAL_MS - elapsed;
+      if (remaining < 4000) break;
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify(payload),
-    });
+      const timeoutMs = Math.min(i === 0 ? 12000 : 11000, remaining);
+      let result = await callGemini({
+        apiKey,
+        model,
+        payload: buildPayload({ isCard, mimeType, cleanBase64, disableThinking: true }),
+        timeoutMs,
+      });
 
-    const data = await res.json();
-    if (!res.ok) {
-      return new Response(
-        JSON.stringify({ error: "Gemini API 호출 오류", detail: data.error || data }),
-        { status: res.status, headers }
-      );
+      // 모델이 thinkingBudget 파라미터를 지원하지 않아 400이 난 경우 옵션 제거 후 즉시 재시도
+      if (!result.ok && result.status === 400 && /thinking/i.test(result.message)) {
+        const retryRemaining = MAX_TOTAL_MS - (Date.now() - startedAt);
+        if (retryRemaining >= 4000) {
+          result = await callGemini({
+            apiKey,
+            model,
+            payload: buildPayload({ isCard, mimeType, cleanBase64, disableThinking: false }),
+            timeoutMs: Math.min(11000, retryRemaining),
+          });
+        }
+      }
+
+      if (result.ok) {
+        return new Response(
+          JSON.stringify({ ok: true, mode, model: result.model, parsed: result.parsed }),
+          { status: 200, headers }
+        );
+      }
+
+      console.error(`[parse.mjs] ${model} failed (${result.status}): ${result.message}`);
+      errors.push(`${model}(${result.status}: ${result.message})`);
+
+      if (!result.retryable) break;
     }
 
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      return new Response(
-        JSON.stringify({ error: "AI 응답 본문이 비어 있습니다." }),
-        { status: 502, headers }
-      );
-    }
-
-    const parsed = JSON.parse(rawText);
-    return new Response(JSON.stringify({ ok: true, mode, model, parsed }), {
-      status: 200,
-      headers,
-    });
-  } catch (err) {
     return new Response(
-      JSON.stringify({ error: "파싱 처리 중 오류 발생", detail: err.message }),
+      JSON.stringify({
+        error: `AI 분석 실패: ${errors.join(" → ")}`,
+      }),
+      { status: 503, headers }
+    );
+  } catch (err) {
+    console.error("[parse.mjs] Unexpected error:", err);
+    return new Response(
+      JSON.stringify({ error: `파싱 처리 중 오류 발생: ${err.message}` }),
       { status: 500, headers }
     );
   }
