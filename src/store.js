@@ -1,7 +1,7 @@
 // src/store.js
 const STORAGE_KEY = "igeollo_store_v1_1";
 
-// [검증 필요] 카드 혜택 수치는 MVP 동작 검증용 예시값입니다.
+// [검증 필요] 초기 카드 혜택 수치는 MVP 동작 검증용 예시값입니다.
 const DEFAULT_STORE = {
   userSettings: {
     mileage_value_krw: { korean_air: 15, asiana: 14, default: 15 },
@@ -174,12 +174,83 @@ export function resetStore() {
   return fresh;
 }
 
+export function addGifticon(store, gf) {
+  const newItem = {
+    gifticon_id: `gf_${Date.now()}`,
+    brand_id: (gf.brand_id || "custom").toLowerCase().trim(),
+    brand_name: gf.brand_name || "기타 브랜드",
+    item_name: gf.item_name || "모바일 교환권",
+    coupon_type: gf.coupon_type === "amount_voucher" ? "amount_voucher" : "item_exchange",
+    face_value_krw: gf.face_value_krw ? Number(gf.face_value_krw) : null,
+    remaining_balance_krw: gf.face_value_krw ? Number(gf.face_value_krw) : null,
+    expires_at: gf.expires_at || null,
+    barcode: gf.barcode || null,
+    status: "active",
+  };
+  store.userGifticons.unshift(newItem);
+  saveStore(store);
+  return newItem;
+}
+
+export function deleteGifticon(store, gifticonId) {
+  store.userGifticons = store.userGifticons.filter((g) => g.gifticon_id !== gifticonId);
+  saveStore(store);
+}
+
 export function markGifticonUsed(store, gifticonId) {
   const target = store.userGifticons.find((g) => g.gifticon_id === gifticonId);
   if (target) {
     target.status = "used";
     target.remaining_balance_krw = 0;
   }
+  saveStore(store);
+}
+
+export function addParsedCard(store, parsedCard) {
+  const cardId = `card_${Date.now()}`;
+  const tiers = Array.isArray(parsedCard.prev_month_tiers) && parsedCard.prev_month_tiers.length
+    ? parsedCard.prev_month_tiers
+    : [{ tier_index: 0, min_spend: 0, total_monthly_limit: null }];
+
+  const catalog = {
+    card_id: cardId,
+    issuer: parsedCard.issuer || "카드사",
+    card_name: parsedCard.card_name || "신규 카드",
+    card_type: parsedCard.card_type || "credit",
+    prev_month_tiers: tiers,
+    benefits: Array.isArray(parsedCard.benefits) ? parsedCard.benefits : [],
+    vouchers: Array.isArray(parsedCard.vouchers) ? parsedCard.vouchers : [],
+  };
+
+  // 신규 등록 카드는 즉시 혜택 확인이 가능하도록 기본 달성 구간을 1구간(없으면 0구간)으로 설정
+  const defaultTier = tiers.some((t) => t.tier_index === 1) ? 1 : tiers[0].tier_index;
+
+  const state = {
+    card_id: cardId,
+    owner_type: "primary",
+    achieved_tier_index: defaultTier,
+    used_total_discount_krw: 0,
+    used_by_benefit: {},
+    used_vouchers: {},
+    spend_goal_boost: {
+      is_active: false,
+      goal_label: "실적 채우기 목표",
+      remaining_spend_krw: 100000,
+      reward_value_krw: 10000,
+      deadline: "2027-12-31",
+    },
+    last_synced_at: new Date().toISOString(),
+  };
+
+  store.cardCatalogs.unshift(catalog);
+  store.userCardStates.unshift(state);
+  saveStore(store);
+  return catalog;
+}
+
+export function deleteCard(store, cardId) {
+  store.cardCatalogs = store.cardCatalogs.filter((c) => c.card_id !== cardId);
+  store.userCardStates = store.userCardStates.filter((s) => s.card_id !== cardId);
   saveStore(store);
 }
 
