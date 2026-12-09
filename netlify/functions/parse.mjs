@@ -1,15 +1,22 @@
 // netlify/functions/parse.mjs
-const CARD_TARGETS = [
+const CARD_PDF_TARGETS = [
   { model: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
   { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
-  { model: "gemini-4-hydrogen", thinkingLevel: "LOW" },
   { model: "gemini-2.5-flash-lite", thinkingLevel: null },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
+];
+
+// 3장 이상 분할 캡처는 응답 속도가 빠른 lite 모델을 1순위로 우선 배치
+const CARD_MULTI_IMAGE_TARGETS = [
+  { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
+  { model: "gemini-2.5-flash-lite", thinkingLevel: null },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
 ];
 
 const GIFTICON_TARGETS = [
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
   { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
   { model: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
   { model: "gemini-2.5-flash-lite", thinkingLevel: null },
 ];
@@ -260,7 +267,6 @@ export default async (req) => {
     const body = await req.json();
     const { mode } = body;
 
-    // 다중 분할 배열(files) 및 기존 단일 파일(mimeType, base64Data) 모두 지원
     const rawFiles =
       Array.isArray(body.files) && body.files.length > 0
         ? body.files
@@ -303,17 +309,24 @@ export default async (req) => {
 
     const sizeKB = Math.round((totalBase64Len * 3) / 4 / 1024);
     const isCard = mode === "card";
-    const targets = isCard ? CARD_TARGETS : GIFTICON_TARGETS;
+    const isMultiImage = isCard && normalizedFiles.length >= 3;
+    const targets = isCard
+      ? isMultiImage
+        ? CARD_MULTI_IMAGE_TARGETS
+        : CARD_PDF_TARGETS
+      : GIFTICON_TARGETS;
+
     const startedAt = Date.now();
-    const MAX_TOTAL_MS = 26000;
+    const MAX_TOTAL_MS = 26500;
     const errors = [];
 
     for (let i = 0; i < targets.length; i++) {
       const { model, thinkingLevel } = targets[i];
       const remaining = MAX_TOTAL_MS - (Date.now() - startedAt);
-      if (remaining < 4000) break;
+      if (remaining < 4500) break;
 
-      const timeoutMs = Math.min(18000, remaining);
+      // 1순위에 최대 13.5초만 배정해 지연 시에도 2순위가 12~13초를 확보하도록 보장
+      const timeoutMs = Math.min(i === 0 ? 13500 : 13000, remaining);
       const result = await callGemini({
         apiKey,
         model,
