@@ -14,18 +14,19 @@ const GIFTICON_TARGETS = [
   { model: "gemini-2.5-flash-lite", thinkingLevel: null },
 ];
 
-const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON으로 변환하는 금융 데이터 파서입니다.
+const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 분할 캡처 이미지)를 정형 JSON으로 변환하는 금융 데이터 파서입니다.
 [규칙]
 1. 문서에 없는 숫자(할인율, 한도, 최소금액, 실적구간)는 추측하지 말고 null로 출력하십시오.
-2. prev_month_tiers의 tier_index는 반드시 0부터 시작(0=실적 무관/최저 구간, 1=첫 번째 유실적 구간, 2=다음 구간...)하며, 각 혜택의 required_tier_index도 이 0 기반 번호를 참조하십시오.
-3. 기본 적립처럼 한도가 무제한인 혜택과 별도 월 한도(예: 특별적립 10만)가 공존하면, prev_month_tiers의 total_monthly_limit는 반드시 null로 두고 개별 혜택의 monthly_limit_krw에만 한도를 기입하십시오.
-4. 브랜드 제한 없이 업종 전체에 적용되는 혜택(예: 해외 전 가맹점, 국내외 전 가맹점)은 특정 브랜드 한정 혜택(항공·면세·여행 등)과 반드시 별도 항목으로 분리하여 match_brands를 null로 두십시오. 택시 업종+앱(카카오T·UT) 통합 혜택은 match_brands에 "taxi", "kakaot", "ut"를 모두 포함하십시오.
-5. 백화점·마트·역사 입점 제외, 상품권 제외, 자동납부 한정 등 예외 조항은 exclusions 배열에 간결한 한국어로 요약하십시오.
-6. match_brands는 소문자 영문 ID(starbucks, emart, traders, homeplus, lottemart, gs25, cu, coupang, kurly, ssgcom, lotteon, thehyundai, lotte_department, shinsegae_department, hyundai_department, sk_energy, gscaltex, soil, hd_oilbank, altteul_oil, koreanair, asianaair, jinair, jejuair, shilladutyfree, lottedutyfree, shinsegaedutyfree, kakaot, ut, taxi 등)로 정규화하십시오.
-7. match_categories는 ["all","cafe","restaurant","convenience","mart","hypermarket","department_store","gas","transit","online_mall","delivery","hospital","pharmacy","academy","travel","hotel","airport_lounge","overseas","telecom","ott","utility"] 목록에서만 선택하십시오.
-8. 바우처(vouchers)는 카드 결제 연동형(예: 호텔 다이닝 현장할인)만 포함하십시오. 호텔 다이닝 바우처의 match_categories에는 일반 식당 오작동 방지를 위해 "restaurant"를 절대 넣지 말고 "hotel"만 지정하십시오. 모바일 교환권·상품권형(신세계상품권, SK주유권, 배민상품권 등)과 포인트 전환형은 vouchers·benefits에 넣지 말고 review_flags에만 한 줄로 안내하십시오.
-9. brand_labels에는 일반 유명 브랜드 외에 영문 ID만으로 한글명을 추론하기 어려운 특이 가맹점만 선택 기록하십시오.
-10. 공항 라운지 횟수, 최초 등록 익월 말 실적 유예, 특별적립 통합한도 공유 등 검수 참고사항은 review_flags에 한국어로 간결히 기록하십시오.`;
+2. 여러 장의 이미지가 첨부된 경우, 하나의 카드 안내 페이지를 위에서 아래로 순서대로 분할 캡처한 것입니다(인접 이미지 경계에 일부 텍스트가 겹칠 수 있음). 전체를 하나의 연속 문서로 해석하고, 경계에 걸려 반복되는 혜택이나 표는 중복 생성하지 말고 하나로 통합하십시오.
+3. prev_month_tiers의 tier_index는 반드시 0부터 시작(0=실적 무관/최저 구간, 1=첫 번째 유실적 구간, 2=다음 구간...)하며, 각 혜택의 required_tier_index도 이 0 기반 번호를 참조하십시오.
+4. 기본 적립처럼 한도가 무제한인 혜택과 별도 월 한도(예: 특별적립 10만)가 공존하면, prev_month_tiers의 total_monthly_limit는 반드시 null로 두고 개별 혜택의 monthly_limit_krw에만 한도를 기입하십시오.
+5. 브랜드 제한 없이 업종 전체에 적용되는 혜택(예: 해외 전 가맹점, 국내외 전 가맹점)은 특정 브랜드 한정 혜택(항공·면세·여행 등)과 반드시 별도 항목으로 분리하여 match_brands를 null로 두십시오. 택시 업종+앱(카카오T·UT) 통합 혜택은 match_brands에 "taxi", "kakaot", "ut"를 모두 포함하십시오.
+6. 백화점·마트·역사 입점 제외, 상품권 제외, 자동납부 한정 등 예외 조항은 exclusions 배열에 간결한 한국어로 요약하십시오.
+7. match_brands는 소문자 영문 ID(starbucks, emart, traders, homeplus, lottemart, gs25, cu, coupang, kurly, ssgcom, lotteon, thehyundai, lotte_department, shinsegae_department, hyundai_department, sk_energy, gscaltex, soil, hd_oilbank, altteul_oil, koreanair, asianaair, jinair, jejuair, shilladutyfree, lottedutyfree, shinsegaedutyfree, kakaot, ut, taxi 등)로 정규화하십시오.
+8. match_categories는 ["all","cafe","restaurant","convenience","mart","hypermarket","department_store","gas","transit","online_mall","delivery","hospital","pharmacy","academy","travel","hotel","airport_lounge","overseas","telecom","ott","utility"] 목록에서만 선택하십시오.
+9. 바우처(vouchers)는 카드 결제 연동형(예: 호텔 다이닝 현장할인)만 포함하십시오. 호텔 다이닝 바우처의 match_categories에는 일반 식당 오작동 방지를 위해 "restaurant"를 절대 넣지 말고 "hotel"만 지정하십시오. 모바일 교환권·상품권형(신세계상품권, SK주유권, 배민상품권 등)과 포인트 전환형은 vouchers·benefits에 넣지 말고 review_flags에만 한 줄로 안내하십시오.
+10. brand_labels에는 일반 유명 브랜드 외에 영문 ID만으로 한글명을 추론하기 어려운 특이 가맹점만 선택 기록하십시오.
+11. 공항 라운지 횟수, 최초 등록 익월 말 실적 유예, 특별적립 통합한도 공유 등 검수 참고사항은 review_flags에 한국어로 간결히 기록하십시오.`;
 
 const GIFTICON_SYSTEM_PROMPT = `당신은 대한민국 모바일 교환권(기프티콘·상품권) 이미지를 분석하는 파서입니다.
 [규칙]
@@ -134,7 +135,7 @@ function resolveMimeType(rawMimeType, cleanBase64) {
   return rawMimeType;
 }
 
-function buildPayload({ isCard, mimeType, cleanBase64, thinkingLevel }) {
+function buildPayload({ isCard, normalizedFiles, thinkingLevel }) {
   const generationConfig = {
     responseMimeType: "application/json",
     responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
@@ -144,20 +145,23 @@ function buildPayload({ isCard, mimeType, cleanBase64, thinkingLevel }) {
     generationConfig.thinkingConfig = { thinkingLevel };
   }
 
+  const inlineParts = normalizedFiles.map((f) => ({
+    inlineData: { mimeType: f.mimeType, data: f.data },
+  }));
+
+  const promptText = isCard
+    ? normalizedFiles.length > 1
+      ? `첨부된 ${normalizedFiles.length}장의 이미지는 한 카드의 혜택 안내를 위에서 아래로 순서대로 분할 캡처한 것입니다(경계선 겹침 존재). 전체를 연속된 하나의 문서로 읽고 중복 없이 통합하여 혜택, 0 기반 실적 구간, 예외 조항을 JSON으로 추출하십시오.`
+      : "첨부된 카드 상품설명서에서 혜택, 0 기반 실적 구간, 예외 조항을 간결한 JSON으로 추출하십시오."
+    : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.";
+
   return {
     systemInstruction: {
       parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
     },
     contents: [
       {
-        parts: [
-          { inlineData: { mimeType, data: cleanBase64 } },
-          {
-            text: isCard
-              ? "첨부된 카드 상품설명서에서 혜택, 0 기반 실적 구간, 예외 조항을 간결한 JSON으로 추출하십시오."
-              : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
-          },
-        ],
+        parts: [...inlineParts, { text: promptText }],
       },
     ],
     generationConfig,
@@ -253,27 +257,51 @@ export default async (req) => {
       );
     }
 
-    const { mode, mimeType, base64Data } = await req.json();
+    const body = await req.json();
+    const { mode } = body;
 
-    if (!["card", "gifticon"].includes(mode) || !base64Data) {
+    // 다중 분할 배열(files) 및 기존 단일 파일(mimeType, base64Data) 모두 지원
+    const rawFiles =
+      Array.isArray(body.files) && body.files.length > 0
+        ? body.files
+        : body.base64Data
+          ? [{ mimeType: body.mimeType, base64Data: body.base64Data }]
+          : [];
+
+    if (!["card", "gifticon"].includes(mode) || rawFiles.length === 0) {
       return new Response(
-        JSON.stringify({ error: "mode('card'|'gifticon')와 base64Data가 필요합니다." }),
+        JSON.stringify({ error: "mode('card'|'gifticon')와 분석할 파일 데이터가 필요합니다." }),
         { status: 400, headers }
       );
     }
 
-    const cleanBase64 = (base64Data.includes(",") ? base64Data.split(",")[1] : base64Data)
-      .replace(/\s+/g, "");
-    const safeMimeType = resolveMimeType(mimeType, cleanBase64);
-    const sizeKB = Math.round((cleanBase64.length * 3) / 4 / 1024);
+    const normalizedFiles = [];
+    let totalBase64Len = 0;
 
-    if (!safeMimeType) {
+    for (const item of rawFiles) {
+      if (!item?.base64Data) continue;
+      const cleanBase64 = (
+        item.base64Data.includes(",") ? item.base64Data.split(",")[1] : item.base64Data
+      ).replace(/\s+/g, "");
+      const safeMimeType = resolveMimeType(item.mimeType, cleanBase64);
+      if (!safeMimeType) {
+        return new Response(
+          JSON.stringify({ error: "지원하지 않는 파일 형식(mimeType 누락)입니다." }),
+          { status: 400, headers }
+        );
+      }
+      totalBase64Len += cleanBase64.length;
+      normalizedFiles.push({ mimeType: safeMimeType, data: cleanBase64 });
+    }
+
+    if (normalizedFiles.length === 0) {
       return new Response(
-        JSON.stringify({ error: "지원하지 않는 파일 형식(mimeType 누락)입니다." }),
+        JSON.stringify({ error: "유효한 파일 데이터가 없습니다." }),
         { status: 400, headers }
       );
     }
 
+    const sizeKB = Math.round((totalBase64Len * 3) / 4 / 1024);
     const isCard = mode === "card";
     const targets = isCard ? CARD_TARGETS : GIFTICON_TARGETS;
     const startedAt = Date.now();
@@ -291,8 +319,7 @@ export default async (req) => {
         model,
         payload: buildPayload({
           isCard,
-          mimeType: safeMimeType,
-          cleanBase64,
+          normalizedFiles,
           thinkingLevel,
         }),
         timeoutMs,
@@ -300,7 +327,13 @@ export default async (req) => {
 
       if (result.ok) {
         return new Response(
-          JSON.stringify({ ok: true, mode, model: result.model, parsed: result.parsed }),
+          JSON.stringify({
+            ok: true,
+            mode,
+            model: result.model,
+            fileCount: normalizedFiles.length,
+            parsed: result.parsed,
+          }),
           { status: 200, headers }
         );
       }
@@ -313,7 +346,7 @@ export default async (req) => {
 
     return new Response(
       JSON.stringify({
-        error: `[${safeMimeType}, ${sizeKB}KB] ${errors.join(" → ")}`,
+        error: `[${normalizedFiles.length}건, ${sizeKB}KB] ${errors.join(" → ")}`,
       }),
       { status: 503, headers }
     );
