@@ -1,28 +1,29 @@
 // netlify/functions/parse.mjs
 const CARD_TARGETS = [
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "LOW" },
-  { model: "gemini-3.6-flash", thinkingLevel: "LOW" },
-  { model: "gemini-3.1-flash-lite", thinkingLevel: "LOW" },
+  { model: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-4-hydrogen", thinkingLevel: "LOW" },
+  { model: "gemini-2.5-flash-lite", thinkingLevel: null },
 ];
 
 const GIFTICON_TARGETS = [
   { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
   { model: "gemini-3.1-flash-lite", thinkingLevel: "MINIMAL" },
+  { model: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
   { model: "gemini-2.5-flash-lite", thinkingLevel: null },
 ];
 
-const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON 데이터로 변환하는 금융 데이터 파서입니다.
+const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON으로 변환하는 금융 데이터 파서입니다.
 [규칙]
-1. 문서에 없는 숫자(할인율, 한도, 최소금액, 실적구간)는 절대 추측하지 말고 null로 출력하십시오.
+1. 문서에 없는 숫자(할인율, 한도, 최소금액, 실적구간)는 추측하지 말고 null로 출력하십시오.
 2. 전월 실적 구간별 통합할인한도(total_monthly_limit)와 개별 혜택 월 한도(monthly_limit_krw)를 구분하십시오. 기본 적립처럼 한도가 무제한인 영역이 있으면 total_monthly_limit를 null로 두고 개별 혜택의 monthly_limit_krw에 한도를 기입하십시오.
-3. 백화점·마트·역사 입점 매장 제외, 상품권 제외, 자동납부 한정 등 예외 조항은 exclusions 배열에 한국어로 요약하십시오.
+3. 백화점·마트·역사 입점 제외, 상품권 제외, 자동납부 한정 등 예외 조항은 exclusions 배열에 간결한 한국어로 요약하십시오.
 4. match_brands는 소문자 영문 스네이크케이스 ID(starbucks, emart, gs25, cu, coupang, sk_energy, gscaltex, soil, hd_oilbank, altteul_oil, kakaot, ut 등)로 정규화하고, 업종 전체 혜택이면 null로 두십시오.
-5. match_brands에 사용한 모든 영문 ID에 대해, 대한민국 공식 한글 상호명을 brand_labels 배열({brand_id, label})에 빠짐없이 매핑하십시오.
-6. match_categories는 ["all","cafe","restaurant","convenience","mart","hypermarket","department_store","gas","transit","online_mall","delivery","hospital","pharmacy","academy","travel","hotel","airport_lounge","overseas","telecom","ott","utility"] 목록에서만 선택하십시오.
-7. 바우처(vouchers) 분류 규칙:
-   - 카드 결제 연동형(예: 제휴 호텔 다이닝 현장할인)만 vouchers 배열에 포함하십시오.
-   - 모바일 교환권·상품권형(예: 신세계 상품권, SK 모바일 주유권, 배달의민족 상품권)과 포인트 전환형(예: 하나머니 적립)은 vouchers와 benefits에 절대 넣지 말고, review_flags에만 "모바일 상품권 바우처는 기프티콘 탭에 별도 등록 필요"로 안내하십시오.
-8. 해석이 모호하거나 표가 복잡해 검수가 필요한 항목(예: 공항 라운지 횟수, 통합한도 공유 여부)은 review_flags에 한국어로 구체적으로 기록하십시오.`;
+5. match_categories는 ["all","cafe","restaurant","convenience","mart","hypermarket","department_store","gas","transit","online_mall","delivery","hospital","pharmacy","academy","travel","hotel","airport_lounge","overseas","telecom","ott","utility"] 목록에서만 선택하십시오.
+6. 바우처(vouchers)는 카드 결제 연동형(예: 호텔 다이닝 현장할인)만 포함하십시오. 신세계상품권·SK주유권·배민상품권 같은 모바일 교환권과 포인트 전환형은 vouchers·benefits에 넣지 말고 review_flags에만 한 줄로 안내하십시오.
+7. brand_labels에는 일반 유명 브랜드 외에 영문 ID만으로 한글명을 추론하기 어려운 특이 가맹점만 선택 기록하십시오.
+8. 공항 라운지 횟수, 통합한도 공유 등 검수 참고사항은 review_flags에 한국어로 간결히 기록하십시오.`;
 
 const GIFTICON_SYSTEM_PROMPT = `당신은 대한민국 모바일 교환권(기프티콘·상품권) 이미지를 분석하는 파서입니다.
 [규칙]
@@ -34,7 +35,7 @@ const GIFTICON_SYSTEM_PROMPT = `당신은 대한민국 모바일 교환권(기�
 
 const CARD_SCHEMA = {
   type: "OBJECT",
-  required: ["issuer", "card_name", "card_type", "prev_month_tiers", "benefits", "vouchers", "brand_labels", "review_flags"],
+  required: ["issuer", "card_name", "card_type", "prev_month_tiers", "benefits", "vouchers", "review_flags"],
   properties: {
     issuer: { type: "STRING" },
     card_name: { type: "STRING" },
@@ -94,6 +95,7 @@ const CARD_SCHEMA = {
     },
     brand_labels: {
       type: "ARRAY",
+      nullable: true,
       items: {
         type: "OBJECT",
         required: ["brand_id", "label"],
@@ -150,7 +152,7 @@ function buildPayload({ isCard, mimeType, cleanBase64, thinkingLevel }) {
           { inlineData: { mimeType, data: cleanBase64 } },
           {
             text: isCard
-              ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항, 영문ID별 한글명(brand_labels)을 간결하게 JSON으로 추출하십시오."
+              ? "첨부된 카드 상품설명서에서 혜택, 실적 구간, 예외 조항을 간결한 JSON으로 추출하십시오."
               : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
           },
         ],
@@ -163,6 +165,7 @@ function buildPayload({ isCard, mimeType, cleanBase64, thinkingLevel }) {
 async function callGemini({ apiKey, model, payload, timeoutMs }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const t0 = Date.now();
 
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -176,6 +179,7 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
       signal: controller.signal,
     });
 
+    const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
     const rawBody = await res.text();
     let data = null;
     try {
@@ -184,15 +188,16 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
       return {
         ok: false,
         status: res.status || 502,
+        elapsedSec,
         retryable: true,
         message: `비정상 응답 [HTTP ${res.status}]`,
       };
     }
 
     if (!res.ok) {
-      const msg = (data?.error?.message || rawBody).slice(0, 120);
+      const msg = (data?.error?.message || rawBody).slice(0, 100);
       const retryable = [400, 404, 429, 500, 502, 503, 504].includes(res.status);
-      return { ok: false, status: res.status, retryable, message: msg };
+      return { ok: false, status: res.status, elapsedSec, retryable, message: msg };
     }
 
     const candidate = data.candidates?.[0];
@@ -202,6 +207,7 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
       return {
         ok: false,
         status: 502,
+        elapsedSec,
         retryable: true,
         message: `응답 본문 비어 있음 (${reason})`,
       };
@@ -209,10 +215,12 @@ async function callGemini({ apiKey, model, payload, timeoutMs }) {
 
     return { ok: true, parsed: JSON.parse(rawText), model };
   } catch (err) {
+    const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
     const isTimeout = err.name === "AbortError";
     return {
       ok: false,
       status: isTimeout ? 504 : 502,
+      elapsedSec,
       retryable: true,
       message: isTimeout ? `${Math.round(timeoutMs / 1000)}초 초과` : err.message,
     };
@@ -267,7 +275,7 @@ export default async (req) => {
     const isCard = mode === "card";
     const targets = isCard ? CARD_TARGETS : GIFTICON_TARGETS;
     const startedAt = Date.now();
-    const MAX_TOTAL_MS = 25000;
+    const MAX_TOTAL_MS = 26000;
     const errors = [];
 
     for (let i = 0; i < targets.length; i++) {
@@ -275,7 +283,7 @@ export default async (req) => {
       const remaining = MAX_TOTAL_MS - (Date.now() - startedAt);
       if (remaining < 4000) break;
 
-      const timeoutMs = Math.min(i === 0 ? 14000 : 10000, remaining);
+      const timeoutMs = Math.min(18000, remaining);
       const result = await callGemini({
         apiKey,
         model,
@@ -295,8 +303,8 @@ export default async (req) => {
         );
       }
 
-      console.error(`[parse.mjs] ${model} failed (${result.status}): ${result.message}`);
-      errors.push(`${model}(${result.status}: ${result.message})`);
+      console.error(`[parse.mjs] ${model} failed (${result.status}, ${result.elapsedSec}s): ${result.message}`);
+      errors.push(`${model}(${result.status}, ${result.elapsedSec}s: ${result.message})`);
 
       if (!result.retryable) break;
     }
