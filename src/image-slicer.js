@@ -1,14 +1,15 @@
 // src/image-slicer.js (긴 스크롤 캡처 자동 분할 · 메모리 전용 · 전송 후 즉시 폐기)
 
 const MAX_BASE64_BYTES = 4.6 * 1024 * 1024; // Netlify 6MB 요청 한도 안전선
-const MAX_SLICES = 18; // 초장문 타임아웃 방지 상한
-const SLICE_ASPECT = 1.45; // 조각 세로/가로 비율 (960px 기준 약 1392px)
-const OVERLAP_RATIO = 0.14; // 경계선 텍스트 절단 방지 겹침 (약 195px)
+const MAX_SLICES = 12; // 768x1690 기준 약 20,000px 높이까지 커버
+const SLICE_ASPECT = 2.2; // 조각 세로/가로 비율 (768px 기준 약 1690px)
+const OVERLAP_RATIO = 0.12; // 경계선 텍스트 절단 방지 겹침 (약 92px)
 
+// 가로 768px 이하 유지로 AI 비전 타일링 부하 및 응답 시간 최소화
 const QUALITY_PRESETS = [
-  { maxWidth: 960, quality: 0.78 },
-  { maxWidth: 840, quality: 0.64 },
-  { maxWidth: 740, quality: 0.52 },
+  { maxWidth: 768, quality: 0.72 },
+  { maxWidth: 700, quality: 0.6 },
+  { maxWidth: 640, quality: 0.5 },
 ];
 
 function loadImageFromFile(file) {
@@ -40,8 +41,7 @@ function sliceImageElement(img, { maxWidth, quality }) {
   const ctx = canvas.getContext("2d");
   const slices = [];
 
-  // 일반 비율 이미지(세로가 1.55배 이하)는 자르지 않고 1장으로 압축
-  if (scaledH <= Math.round(sliceH * 1.1)) {
+  if (scaledH <= Math.round(sliceH * 1.08)) {
     canvas.width = targetW;
     canvas.height = scaledH;
     ctx.fillStyle = "#FFFFFF";
@@ -51,6 +51,8 @@ function sliceImageElement(img, { maxWidth, quality }) {
       mimeType: "image/jpeg",
       base64Data: canvas.toDataURL("image/jpeg", quality),
     });
+    canvas.width = 0;
+    canvas.height = 0;
     return { slices, wasSliced: false };
   }
 
@@ -77,7 +79,6 @@ function sliceImageElement(img, { maxWidth, quality }) {
     if (slices.length >= MAX_SLICES) break;
   }
 
-  // 임시 캔버스 메모리 즉시 정리
   canvas.width = 0;
   canvas.height = 0;
 
@@ -99,14 +100,14 @@ export async function prepareCardImageSlices(fileList) {
     loadedImages.push(await loadImageFromFile(file));
   }
 
-  // 전체 예상 조각 수 먼저 점검
   const estTotalSlices = loadedImages.reduce((sum, img) => {
     const targetW = Math.min(img.width, QUALITY_PRESETS[0].maxWidth);
     const scaledH = Math.round(img.height * (targetW / img.width));
     const sliceH = Math.round(targetW * SLICE_ASPECT);
     const overlapH = Math.round(targetW * OVERLAP_RATIO);
-    if (scaledH <= Math.round(sliceH * 1.1)) return sum + 1;
-    return sum + Math.ceil((scaledH - overlapH) / (sliceH - overlapH));
+    const stepH = Math.max(200, sliceH - overlapH);
+    if (scaledH <= Math.round(sliceH * 1.08)) return sum + 1;
+    return sum + Math.ceil((scaledH - overlapH) / stepH);
   }, 0);
 
   if (estTotalSlices > MAX_SLICES) {
