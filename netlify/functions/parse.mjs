@@ -1,0 +1,196 @@
+// netlify/functions/parse.mjs
+const MODEL_CARD = "gemini-3.8-flash";
+const MODEL_GIFTICON = "gemini-3.5-flash-lite";
+
+const CARD_SYSTEM_PROMPT = `당신은 대한민국 신용·체크카드 상품설명서(PDF 또는 이미지)를 정형 JSON 데이터로 변환하는 금융 데이터 파서입니다.
+[규칙]
+1. 문서에 없는 숫자(할인율, 한도, 최소금액, 실적구간)는 절대 추측하지 말고 null로 출력하십시오.
+2. 전월 실적 구간별 통합할인한도(total_monthly_limit)와 개별 혜택 월 한도(monthly_limit_krw)를 구분하십시오.
+3. 백화점·마트·역사 입점 매장 제외, 상품권 제외 등 예외 조항은 exclusions 배열에 요약하십시오.
+4. match_brands는 소문자 영문 ID(starbucks, emart, gs25, cu, coupang 등)로 정규화하고, 업종 전체 혜택이면 null로 두십시오.
+5. match_categories는 ["all","cafe","restaurant","convenience","mart","hypermarket","department_store","gas","transit","online_mall","delivery","hospital","pharmacy","academy","travel","hotel","airport_lounge","overseas","telecom","ott","utility"] 목록에서만 선택하십시오.
+6. 해석이 모호하거나 표가 복잡해 검수가 필요한 항목은 review_flags에 구체적으로 기록하십시오.`;
+
+const GIFTICON_SYSTEM_PROMPT = `당신은 대한민국 모바일 교환권(기프티콘·상품권) 이미지를 분석하는 파서입니다.
+[규칙]
+1. brand_name은 한글 상호명 원문, brand_id는 소문자 영문 표준 ID(starbucks, emart 등)로 추출하십시오.
+2. 특정 메뉴/상품은 coupon_type을 "item_exchange", 잔액 관리형 금액권은 "amount_voucher"로 구분하십시오.
+3. expires_at은 YYYY-MM-DD 형식으로 변환하고, 흐릿하거나 불확실하면 null 및 needs_user_check를 true로 설정하십시오.
+4. barcode는 하이픈·공백을 제거한 순수 숫자 문자열로 추출하고, 불확실하면 null 및 needs_user_check를 true로 설정하십시오.
+5. 이미지에 인쇄된 권면 금액이 없으면 face_value_krw를 추측하지 말고 null로 두십시오.`;
+
+const CARD_SCHEMA = {
+  type: "OBJECT",
+  required: ["issuer", "card_name", "card_type", "prev_month_tiers", "benefits", "vouchers", "review_flags"],
+  properties: {
+    issuer: { type: "STRING" },
+    card_name: { type: "STRING" },
+    card_type: { type: "STRING", enum: ["credit", "check"] },
+    prev_month_tiers: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["tier_index", "min_spend"],
+        properties: {
+          tier_index: { type: "INTEGER" },
+          min_spend: { type: "INTEGER" },
+          total_monthly_limit: { type: "INTEGER", nullable: true },
+        },
+      },
+    },
+    benefits: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["benefit_id", "title", "match_categories", "reward_type", "exclusions"],
+        properties: {
+          benefit_id: { type: "STRING" },
+          title: { type: "STRING" },
+          match_brands: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
+          match_categories: { type: "ARRAY", items: { type: "STRING" } },
+          reward_type: { type: "STRING", enum: ["discount", "cashback", "points", "mileage"] },
+          mileage_program: { type: "STRING", nullable: true },
+          rate_percent: { type: "NUMBER", nullable: true },
+          flat_discount_krw: { type: "INTEGER", nullable: true },
+          min_tx_amount: { type: "INTEGER", nullable: true },
+          max_discount_per_tx: { type: "INTEGER", nullable: true },
+          monthly_limit_krw: { type: "INTEGER", nullable: true },
+          monthly_count_limit: { type: "INTEGER", nullable: true },
+          required_tier_index: { type: "INTEGER", nullable: true },
+          active_days: { type: "ARRAY", items: { type: "INTEGER" }, nullable: true },
+          required_pay_method: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
+          exclusions: { type: "ARRAY", items: { type: "STRING" } },
+        },
+      },
+    },
+    vouchers: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        required: ["voucher_id", "title", "value_krw"],
+        properties: {
+          voucher_id: { type: "STRING" },
+          title: { type: "STRING" },
+          match_brands: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
+          match_categories: { type: "ARRAY", items: { type: "STRING" }, nullable: true },
+          value_krw: { type: "INTEGER" },
+          min_tx_amount: { type: "INTEGER", nullable: true },
+          annual_count_limit: { type: "INTEGER", nullable: true },
+        },
+      },
+    },
+    review_flags: { type: "ARRAY", items: { type: "STRING" } },
+  },
+};
+
+const GIFTICON_SCHEMA = {
+  type: "OBJECT",
+  required: ["brand_id", "brand_name", "item_name", "coupon_type", "needs_user_check"],
+  properties: {
+    brand_id: { type: "STRING" },
+    brand_name: { type: "STRING" },
+    item_name: { type: "STRING" },
+    coupon_type: { type: "STRING", enum: ["item_exchange", "amount_voucher"] },
+    face_value_krw: { type: "INTEGER", nullable: true },
+    expires_at: { type: "STRING", nullable: true },
+    barcode: { type: "STRING", nullable: true },
+    needs_user_check: { type: "BOOLEAN" },
+  },
+};
+
+export default async (req) => {
+  const headers = { "Content-Type": "application/json; charset=utf-8" };
+
+  if (req.method !== "POST") {
+    return new Response(JSON.stringify({ error: "POST 요청만 허용됩니다." }), {
+      status: 405,
+      headers,
+    });
+  }
+
+  try {
+    const apiKey =
+      globalThis.Netlify?.env?.get("GEMINI_API_KEY") ||
+      process.env.GEMINI_API_KEY;
+
+    if (!apiKey) {
+      return new Response(
+        JSON.stringify({ error: "GEMINI_API_KEY 환경 변수가 설정되지 않았습니다." }),
+        { status: 500, headers }
+      );
+    }
+
+    const { mode, mimeType, base64Data } = await req.json();
+
+    if (!["card", "gifticon"].includes(mode) || !mimeType || !base64Data) {
+      return new Response(
+        JSON.stringify({ error: "mode('card'|'gifticon'), mimeType, base64Data가 필요합니다." }),
+        { status: 400, headers }
+      );
+    }
+
+    const cleanBase64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
+    const isCard = mode === "card";
+    const model = isCard ? MODEL_CARD : MODEL_GIFTICON;
+
+    const payload = {
+      systemInstruction: {
+        parts: [{ text: isCard ? CARD_SYSTEM_PROMPT : GIFTICON_SYSTEM_PROMPT }],
+      },
+      contents: [
+        {
+          parts: [
+            { inlineData: { mimeType, data: cleanBase64 } },
+            {
+              text: isCard
+                ? "첨부된 카드 상품설명서에서 모든 혜택, 실적 구간, 예외 조항을 JSON으로 추출하십시오."
+                : "첨부된 기프티콘 이미지에서 브랜드, 상품명, 유효기간, 바코드를 JSON으로 추출하십시오.",
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+        responseSchema: isCard ? CARD_SCHEMA : GIFTICON_SCHEMA,
+      },
+    };
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      return new Response(
+        JSON.stringify({ error: "Gemini API 호출 오류", detail: data.error || data }),
+        { status: res.status, headers }
+      );
+    }
+
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      return new Response(
+        JSON.stringify({ error: "AI 응답 본문이 비어 있습니다." }),
+        { status: 502, headers }
+      );
+    }
+
+    const parsed = JSON.parse(rawText);
+    return new Response(JSON.stringify({ ok: true, mode, model, parsed }), {
+      status: 200,
+      headers,
+    });
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ error: "파싱 처리 중 오류 발생", detail: err.message }),
+      { status: 500, headers }
+    );
+  }
+};
