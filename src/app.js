@@ -1595,4 +1595,669 @@ function renderBenefitEditForm(b, isNew = false) {
       <div class="grid grid-cols-2 gap-2">
         <label class="block space-y-1">
           <span class="text-[11px] font-bold text-slate-500">혜택률 (%)</span>
-          <input id="ed-b-rate" type="number" step="0.1" value="${b.rate_percent ?? ""}" class="w-
+          <input id="ed-b-rate" type="number" step="0.1" value="${b.rate_percent ?? ""}" class="w-full px-3 py-2 rounded-xl bg-white font-bold tabular-nums" />
+        </label>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-bold text-slate-500">정액 할인 (원)</span>
+          <input id="ed-b-flat" type="number" value="${b.flat_discount_krw ?? ""}" class="w-full px-3 py-2 rounded-xl bg-white font-bold tabular-nums" />
+        </label>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-bold text-slate-500">월 한도 (원, 빈칸=무제한)</span>
+          <input id="ed-b-limit" type="number" value="${b.monthly_limit_krw ?? ""}" class="w-full px-3 py-2 rounded-xl bg-white font-bold tabular-nums" />
+        </label>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-bold text-slate-500">최소 결제액 (원)</span>
+          <input id="ed-b-min" type="number" value="${b.min_tx_amount ?? ""}" class="w-full px-3 py-2 rounded-xl bg-white font-bold tabular-nums" />
+        </label>
+      </div>
+      <label class="block space-y-1">
+        <span class="text-[11px] font-bold text-slate-500">대상 브랜드 (쉼표 구분, 비우면 업종 전체)</span>
+        <input id="ed-b-brands" type="text" placeholder="예: starbucks, emart" value="${esc((b.match_brands || []).join(", "))}" class="w-full px-3 py-2 rounded-xl bg-white font-semibold" />
+      </label>
+      <label class="block space-y-1">
+        <span class="text-[11px] font-bold text-slate-500">제외 조건 (줄바꿈 구분)</span>
+        <textarea id="ed-b-excl" rows="2" class="w-full px-3 py-2 rounded-xl bg-white font-medium">${esc((b.exclusions || []).join("\n"))}</textarea>
+      </label>
+      <div class="flex gap-2 pt-1">
+        <button id="btn-cancel-edit-b" class="px-3.5 py-2 rounded-xl bg-white text-slate-600 font-bold">취소</button>
+        <button id="btn-save-edit-b" data-bid="${isNew ? "__NEW__" : esc(b.benefit_id)}" class="flex-1 py-2 rounded-xl bg-[#1B56FD] text-white font-extrabold">${isNew ? "혜택 추가 저장" : "수정 저장"}</button>
+      </div>
+    </div>`;
+}
+
+function renderCardDetailModal() {
+  const cat = store.cardCatalogs.find((c) => c.card_id === activeDetailCardId);
+  const st = store.userCardStates.find((s) => s.card_id === activeDetailCardId);
+  if (!cat || !st) {
+    $("card-detail-modal").classList.add("hidden");
+    return;
+  }
+
+  const customLabels = cat.brand_labels || {};
+  $("card-detail-title").textContent = `${cat.issuer} ${cat.card_name}`;
+
+  const tiers = cat.prev_month_tiers?.length
+    ? cat.prev_month_tiers
+    : [{ tier_index: 0, min_spend: 0, total_monthly_limit: null }];
+
+  const newDraftHtml =
+    editingBenefitId === "__NEW__"
+      ? renderBenefitEditForm(
+          {
+            title: "",
+            rate_percent: 5,
+            flat_discount_krw: null,
+            monthly_limit_krw: 10000,
+            min_tx_amount: null,
+            match_brands: [],
+            exclusions: [],
+          },
+          true
+        )
+      : "";
+
+  const benefitsHtml = (cat.benefits || [])
+    .map((b) => {
+      if (editingBenefitId === b.benefit_id) {
+        return renderBenefitEditForm(b, false);
+      }
+
+      const brandNames =
+        Array.isArray(b.match_brands) && b.match_brands.length
+          ? b.match_brands.map((id) => resolveBrandInfo(id, customLabels).name)
+          : [];
+      const catNames = (b.match_categories || []).map(getCategoryLabel);
+      const rateLabel = b.rate_percent
+        ? `${b.rate_percent}%`
+        : b.flat_discount_krw
+          ? `${b.flat_discount_krw.toLocaleString()}원`
+          : "조건부";
+      const limitLabel = b.monthly_limit_krw != null ? `월 ${b.monthly_limit_krw.toLocaleString()}원 한도` : "한도 제한 없음";
+      const minLabel = b.min_tx_amount ? `건당 ${b.min_tx_amount.toLocaleString()}원↑` : null;
+
+      return `
+      <div class="p-3.5 rounded-2xl bg-white border border-slate-200/80 space-y-2">
+        <div class="flex items-start justify-between gap-2">
+          <div class="space-y-0.5">
+            <div class="text-xs font-extrabold text-[#0F172A]">${esc(b.title)}</div>
+            <div class="flex flex-wrap gap-1.5 text-[11px] font-bold">
+              <span class="text-[#1B56FD]">${rateLabel}</span>
+              <span class="text-slate-400">·</span>
+              <span class="text-slate-600">${limitLabel}</span>
+              ${minLabel ? `<span class="text-slate-400">·</span><span class="text-slate-600">${minLabel}</span>` : ""}
+            </div>
+          </div>
+          <div class="flex gap-1 shrink-0">
+            <button data-edit-b="${esc(b.benefit_id)}" class="px-2.5 py-1 rounded-lg bg-[#F4F6FA] text-[11px] font-bold text-[#1B56FD]">수정</button>
+            <button data-del-b="${esc(b.benefit_id)}" class="px-2 py-1 rounded-lg bg-rose-50 text-[11px] font-bold text-rose-500">삭제</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-1">
+          ${
+            brandNames.length
+              ? brandNames.map((n) => `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-[10px] font-bold text-slate-700">${esc(n)}</span>`).join("")
+              : catNames.map((n) => `<span class="px-2 py-0.5 rounded-md bg-blue-50 text-[10px] font-bold text-[#1B56FD]">업종: ${esc(n)}</span>`).join("")
+          }
+        </div>
+        ${
+          b.exclusions?.length
+            ? `<div class="text-[10px] text-rose-600 bg-rose-50/70 px-2.5 py-1.5 rounded-xl">제외: ${esc(b.exclusions.join(" / "))}</div>`
+            : ""
+        }
+      </div>`;
+    })
+    .join("");
+
+  const vouchersHtml = (cat.vouchers || []).length
+    ? cat.vouchers
+        .map(
+          (v) => `
+          <div class="p-3 rounded-2xl bg-white border border-slate-200/80 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-extrabold text-[#0F172A]">${esc(v.title)}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">가치 ${(v.value_krw || 0).toLocaleString()}원 ${v.min_tx_amount ? `· ${v.min_tx_amount.toLocaleString()}원↑ 결제 시` : ""}</div>
+            </div>
+            <button data-del-v="${esc(v.voucher_id)}" class="px-2 py-1 rounded-lg bg-rose-50 text-[11px] font-bold text-rose-500 shrink-0">삭제</button>
+          </div>`
+        )
+        .join("")
+    : `<p class="text-[11px] text-slate-400">등록된 카드 연동 바우처가 없습니다.</p>`;
+
+  const flagsHtml = (cat.review_flags || []).length
+    ? `
+      <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-1 text-[11px] text-amber-900">
+        <div class="font-extrabold">AI 파싱 검수 참고사항</div>
+        ${cat.review_flags.map((f) => `<div>• ${esc(f)}</div>`).join("")}
+      </div>`
+    : "";
+
+  $("card-detail-body").innerHTML = `
+    <div class="p-4 rounded-2xl bg-white border border-slate-200/80 space-y-3 text-xs">
+      <div class="grid grid-cols-2 gap-2">
+        <label class="block space-y-1">
+          <span class="text-[11px] font-bold text-slate-500">카드사</span>
+          <input id="cd-issuer" type="text" value="${esc(cat.issuer)}" class="w-full px-3 py-2 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+        <label class="block space-y-1">
+          <span class="text-[11px] font-bold text-slate-500">카드명</span>
+          <input id="cd-name" type="text" value="${esc(cat.card_name)}" class="w-full px-3 py-2 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+      </div>
+      <div class="space-y-1.5">
+        <span class="text-[11px] font-bold text-slate-500">현재 적용할 전월 실적 구간</span>
+        <div class="flex flex-wrap gap-1.5">
+          ${tiers
+            .map(
+              (t) => `
+              <button data-select-tier="${t.tier_index}" class="px-3 py-1.5 rounded-xl text-[11px] font-extrabold transition ${
+                (st.achieved_tier_index ?? 0) === t.tier_index
+                  ? "bg-[#1B56FD] text-white"
+                  : "bg-[#F4F6FA] text-slate-600"
+              }">
+                ${t.min_spend ? `${(t.min_spend / 10000).toLocaleString()}만원↑` : "실적 무관"}
+                ${t.total_monthly_limit ? ` (통합 ${(t.total_monthly_limit / 10000).toLocaleString()}만)` : ""}
+              </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <button id="btn-save-card-meta" class="w-full py-2.5 rounded-xl bg-[#0F172A] text-white text-xs font-extrabold active:scale-[0.99]">
+        카드명 변경 저장
+      </button>
+    </div>
+
+    ${flagsHtml}
+
+    <div class="space-y-2.5">
+      <div class="flex items-center justify-between px-1">
+        <h3 class="text-xs font-extrabold text-slate-600">등록된 혜택 (${cat.benefits?.length || 0}건)</h3>
+        <button id="btn-add-benefit" class="text-xs font-extrabold text-[#1B56FD]">+ 혜택 수동 추가</button>
+      </div>
+      <div class="space-y-2">
+        ${newDraftHtml}
+        ${benefitsHtml || (!newDraftHtml ? `<p class="text-xs text-slate-400 px-1">등록된 혜택이 없습니다.</p>` : "")}
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <h3 class="text-xs font-extrabold text-slate-600 px-1">카드 연동 바우처 (${cat.vouchers?.length || 0}건)</h3>
+      <div class="space-y-2">${vouchersHtml}</div>
+    </div>
+
+    <details class="p-3.5 rounded-2xl bg-white border border-slate-200/80">
+      <summary class="text-xs font-extrabold text-slate-600 cursor-pointer">추출 데이터(JSON) 원문 보기 · 비교용</summary>
+      <div class="mt-2.5 space-y-2">
+        <button id="btn-copy-card-json" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold">JSON 전체 복사</button>
+        <pre class="p-3 rounded-xl bg-slate-950 text-emerald-300 text-[10px] overflow-x-auto max-h-60 select-text">${esc(JSON.stringify(cat, null, 2))}</pre>
+      </div>
+    </details>`;
+
+  bindCardDetailEvents(cat);
+}
+
+function bindCardDetailEvents(cat) {
+  $("btn-save-card-meta")?.addEventListener("click", () => {
+    updateCardCatalog(store, cat.card_id, (c) => {
+      c.issuer = $("cd-issuer").value.trim() || c.issuer;
+      c.card_name = $("cd-name").value.trim() || c.card_name;
+    });
+    renderWallet();
+    renderCardDetailModal();
+    showToast("카드 기본 정보를 저장했습니다.");
+  });
+
+  document.querySelectorAll("[data-select-tier]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.selectTier);
+      updateCardState(store, cat.card_id, (s) => {
+        s.achieved_tier_index = idx;
+      });
+      renderWallet();
+      renderCardDetailModal();
+      showToast("전월 실적 구간을 변경했습니다.");
+    });
+  });
+
+  document.querySelectorAll("[data-edit-b]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      editingBenefitId = btn.dataset.editB;
+      renderCardDetailModal();
+    });
+  });
+
+  $("btn-add-benefit")?.addEventListener("click", () => {
+    editingBenefitId = "__NEW__";
+    renderCardDetailModal();
+  });
+
+  $("btn-cancel-edit-b")?.addEventListener("click", () => {
+    editingBenefitId = null;
+    renderCardDetailModal();
+  });
+
+  $("btn-save-edit-b")?.addEventListener("click", (e) => {
+    const bid = e.currentTarget.dataset.bid;
+    const rawBrands = $("ed-b-brands").value
+      .split(",")
+      .map((s) => normalizeBrandId(s))
+      .filter(Boolean);
+    const exclusions = $("ed-b-excl").value
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const fields = {
+      title: $("ed-b-title").value.trim() || "신규 혜택",
+      rate_percent: $("ed-b-rate").value !== "" ? Number($("ed-b-rate").value) : null,
+      flat_discount_krw: $("ed-b-flat").value !== "" ? Number($("ed-b-flat").value) : null,
+      monthly_limit_krw: $("ed-b-limit").value !== "" ? Number($("ed-b-limit").value) : null,
+      min_tx_amount: $("ed-b-min").value !== "" ? Number($("ed-b-min").value) : null,
+      match_brands: rawBrands.length ? rawBrands : null,
+      exclusions,
+    };
+
+    updateCardCatalog(store, cat.card_id, (c) => {
+      if (!Array.isArray(c.benefits)) c.benefits = [];
+      if (bid === "__NEW__") {
+        c.benefits.unshift({
+          benefit_id: `b_manual_${Date.now()}`,
+          match_categories: ["all"],
+          reward_type: "discount",
+          required_tier_index: 0,
+          ...fields,
+        });
+      } else {
+        const target = c.benefits.find((b) => b.benefit_id === bid);
+        if (target) Object.assign(target, fields);
+      }
+    });
+
+    editingBenefitId = null;
+    renderHome();
+    renderWallet();
+    renderCardDetailModal();
+    showToast(bid === "__NEW__" ? "신규 혜택을 추가했습니다." : "혜택을 수정했습니다.");
+  });
+
+  document.querySelectorAll("[data-del-b]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bid = btn.dataset.delB;
+      updateCardCatalog(store, cat.card_id, (c) => {
+        c.benefits = (c.benefits || []).filter((b) => b.benefit_id !== bid);
+      });
+      renderHome();
+      renderWallet();
+      renderCardDetailModal();
+      showToast("혜택을 삭제했습니다.");
+    });
+  });
+
+  document.querySelectorAll("[data-del-v]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vid = btn.dataset.delV;
+      updateCardCatalog(store, cat.card_id, (c) => {
+        c.vouchers = (c.vouchers || []).filter((v) => v.voucher_id !== vid);
+      });
+      renderHome();
+      renderWallet();
+      renderCardDetailModal();
+      showToast("바우처를 삭제했습니다.");
+    });
+  });
+
+  $("btn-copy-card-json")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(cat, null, 2));
+      showToast("카드 JSON을 클립보드에 복사했습니다.");
+    } catch {
+      showToast("복사 권한이 없습니다. 아래 텍스트를 직접 선택해 주세요.");
+    }
+  });
+}
+
+/** 9. 제미나이 AI 등록 모달 및 이미지 자동 압축 */
+function openUploadModal(mode = "gifticon") {
+  setUploadMode(mode);
+  $("upload-modal").classList.remove("hidden");
+}
+
+function setUploadMode(mode) {
+  uploadMode = mode;
+  pendingParsed = null;
+  $("upload-file-input").value = "";
+  $("upload-error").classList.add("hidden");
+  $("upload-loading").classList.add("hidden");
+  $("upload-preview-form").classList.add("hidden");
+  $("upload-dropzone").classList.remove("hidden");
+
+  const isGf = mode === "gifticon";
+  $("tab-upload-gifticon").className = isGf
+    ? "py-2.5 text-xs font-extrabold rounded-xl bg-white text-[#1B56FD] shadow-sm transition"
+    : "py-2.5 text-xs font-bold rounded-xl text-slate-500 transition";
+  $("tab-upload-card").className = !isGf
+    ? "py-2.5 text-xs font-extrabold rounded-xl bg-white text-[#1B56FD] shadow-sm transition"
+    : "py-2.5 text-xs font-bold rounded-xl text-slate-500 transition";
+
+  $("upload-file-input").accept = isGf ? "image/*" : "application/pdf,image/*";
+  $("upload-guide-title").textContent = isGf ? "기프티콘 이미지 선택" : "카드 상품설명서 PDF 또는 혜택 캡처";
+  $("upload-guide-sub").textContent = isGf
+    ? "고화질 사진은 자동 압축되며, 팝업 확인용 사진도 함께 저장됩니다"
+    : "PDF는 4.2MB 이하, 캡처 이미지는 자동 압축됩니다";
+}
+
+function compressImageToDataUrl(file, maxDim = 1280, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("이미지를 읽지 못했습니다."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("지원하지 않는 이미지 형식입니다."));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve({ mimeType: "image/jpeg", base64Data: canvas.toDataURL("image/jpeg", quality) });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function readPdfToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 4.2 * 1024 * 1024) {
+      reject(new Error("PDF 용량이 4.2MB를 초과합니다. 주요 혜택 페이지만 캡처해 올려주세요."));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("PDF 파일을 읽지 못했습니다."));
+    reader.onload = () => resolve({ mimeType: "application/pdf", base64Data: reader.result });
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleFileUpload(file) {
+  if (!file) return;
+  $("upload-error").classList.add("hidden");
+  $("upload-preview-form").classList.add("hidden");
+  $("upload-dropzone").classList.add("hidden");
+  $("upload-loading").classList.remove("hidden");
+
+  try {
+    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const encoded = isPdf ? await readPdfToDataUrl(file) : await compressImageToDataUrl(file, 1280, 0.82);
+
+    let savedThumbUrl = null;
+    if (uploadMode === "gifticon" && !isPdf) {
+      const thumb = await compressImageToDataUrl(file, 640, 0.62);
+      savedThumbUrl = thumb.base64Data;
+    }
+
+    const res = await fetch("/.netlify/functions/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: uploadMode,
+        mimeType: encoded.mimeType,
+        base64Data: encoded.base64Data,
+      }),
+    });
+
+    const rawText = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(`서버 응답 시간 초과 또는 비정상 응답 (HTTP ${res.status})`);
+    }
+
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || data.detail?.message || `서버 오류 (${res.status})`);
+    }
+
+    pendingParsed = { mode: uploadMode, parsed: data.parsed, imageDataUrl: savedThumbUrl };
+    renderParsedPreview(uploadMode, data.parsed, savedThumbUrl);
+  } catch (err) {
+    $("upload-error").textContent = `분석 실패: ${err.message}`;
+    $("upload-error").classList.remove("hidden");
+    $("upload-dropzone").classList.remove("hidden");
+  } finally {
+    $("upload-loading").classList.add("hidden");
+  }
+}
+
+function findMatchingExistingCard(parsed) {
+  const norm = (s) => String(s || "").toLowerCase().replace(/\s+/g, "");
+  const targetName = norm(parsed.card_name);
+  if (!targetName) return null;
+  return store.cardCatalogs.find((c) => {
+    const cur = norm(c.card_name);
+    return cur === targetName || cur.includes(targetName) || targetName.includes(cur);
+  });
+}
+
+function renderParsedPreview(mode, p, imageDataUrl = null) {
+  const form = $("upload-preview-form");
+  form.classList.remove("hidden");
+
+  if (mode === "gifticon") {
+    form.innerHTML = `
+      ${p.needs_user_check ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900">유효기간 또는 바코드 인식이 불확실합니다. 아래 값을 확인해 주세요.</div>` : ""}
+      ${imageDataUrl ? `<img src="${imageDataUrl}" alt="" class="max-h-36 mx-auto rounded-2xl border border-slate-200 object-contain" />` : ""}
+      <div class="space-y-2.5 text-xs">
+        <label class="block space-y-1">
+          <span class="font-bold text-slate-500">브랜드명</span>
+          <input id="p-gf-brand" type="text" value="${esc(p.brand_name || "")}" class="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+        <label class="block space-y-1">
+          <span class="font-bold text-slate-500">상품명</span>
+          <input id="p-gf-item" type="text" value="${esc(p.item_name || "")}" class="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block space-y-1">
+            <span class="font-bold text-slate-500">유효기간 (YYYY-MM-DD)</span>
+            <input id="p-gf-exp" type="date" value="${esc(p.expires_at || "")}" class="w-full px-3 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+          </label>
+          <label class="block space-y-1">
+            <span class="font-bold text-slate-500">금액권 금액 (선택)</span>
+            <input id="p-gf-val" type="number" value="${p.face_value_krw ?? ""}" placeholder="원" class="w-full px-3 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+          </label>
+        </div>
+        <label class="block space-y-1">
+          <span class="font-bold text-slate-500">바코드 번호</span>
+          <input id="p-gf-bar" type="text" value="${esc(p.barcode || "")}" class="w-full px-3.5 py-2.5 rounded-xl bg-[#F4F6FA] font-mono font-bold" />
+        </label>
+      </div>
+      <div class="flex gap-2 pt-2">
+        <button id="btn-retry-upload" class="px-4 py-3.5 rounded-2xl bg-slate-100 text-xs font-bold text-slate-600">다시 올리기</button>
+        <button id="btn-save-parsed" class="flex-1 py-3.5 rounded-2xl bg-[#1B56FD] text-white text-xs font-extrabold shadow-md shadow-blue-500/25">내 지갑에 저장</button>
+      </div>`;
+  } else {
+    const flags = Array.isArray(p.review_flags) ? p.review_flags : [];
+    const benefits = Array.isArray(p.benefits) ? p.benefits : [];
+    const matchedCard = findMatchingExistingCard(p);
+
+    form.innerHTML = `
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <label class="block space-y-1">
+          <span class="font-bold text-slate-500">카드사</span>
+          <input id="p-card-issuer" type="text" value="${esc(p.issuer || "")}" class="w-full px-3 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+        <label class="block space-y-1">
+          <span class="font-bold text-slate-500">카드명</span>
+          <input id="p-card-name" type="text" value="${esc(p.card_name || "")}" class="w-full px-3 py-2.5 rounded-xl bg-[#F4F6FA] font-bold" />
+        </label>
+      </div>
+      ${
+        matchedCard
+          ? `<label class="flex items-center justify-between gap-2 p-3 rounded-2xl bg-blue-50 border border-blue-200 text-[11px] font-bold text-[#1B56FD]">
+              <span>기존 "${esc(matchedCard.issuer)} ${esc(matchedCard.card_name)}" 덮어쓰기 (중복 방지)</span>
+              <input id="chk-replace-card" type="checkbox" checked class="w-4 h-4 accent-[#1B56FD] shrink-0" />
+            </label>`
+          : ""
+      }
+      <div class="p-3.5 rounded-2xl bg-[#F4F6FA] space-y-1.5">
+        <div class="text-xs font-extrabold text-[#1B56FD]">추출된 혜택 ${benefits.length}건 · 바우처 ${p.vouchers?.length || 0}건</div>
+        <ul class="text-[11px] text-slate-600 space-y-1 max-h-32 overflow-y-auto">
+          ${benefits.map((b) => `<li>• ${esc(b.title)} ${b.rate_percent ? `(${b.rate_percent}%)` : ""} ${b.monthly_limit_krw ? `· 월 ${b.monthly_limit_krw.toLocaleString()}원` : ""}</li>`).join("") || "<li>추출된 혜택 없음</li>"}
+        </ul>
+      </div>
+      ${
+        flags.length
+          ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-1">
+              <div class="font-extrabold">AI 검수 참고 사항</div>
+              ${flags.map((f) => `<div>• ${esc(f)}</div>`).join("")}
+            </div>`
+          : ""
+      }
+      <div class="flex gap-2 pt-2">
+        <button id="btn-retry-upload" class="px-4 py-3.5 rounded-2xl bg-slate-100 text-xs font-bold text-slate-600">다시 올리기</button>
+        <button id="btn-save-parsed" class="flex-1 py-3.5 rounded-2xl bg-[#1B56FD] text-white text-xs font-extrabold shadow-md shadow-blue-500/25">내 카드로 저장</button>
+      </div>`;
+  }
+
+  $("btn-retry-upload").addEventListener("click", () => setUploadMode(mode));
+  $("btn-save-parsed").addEventListener("click", () => {
+    if (mode === "gifticon") {
+      addGifticon(store, {
+        ...p,
+        brand_name: $("p-gf-brand").value.trim() || p.brand_name,
+        item_name: $("p-gf-item").value.trim() || p.item_name,
+        expires_at: $("p-gf-exp").value || null,
+        face_value_krw: $("p-gf-val").value ? Number($("p-gf-val").value) : null,
+        barcode: $("p-gf-bar").value.trim() || null,
+        image_data_url: imageDataUrl,
+      });
+      showToast("기프티콘과 사진을 지갑에 등록했습니다.");
+    } else {
+      const matchedCard = findMatchingExistingCard(p);
+      const shouldReplace = Boolean(matchedCard && $("chk-replace-card")?.checked);
+      const saved = addParsedCard(
+        store,
+        {
+          ...p,
+          issuer: $("p-card-issuer").value.trim() || p.issuer,
+          card_name: $("p-card-name").value.trim() || p.card_name,
+        },
+        { replaceCardId: shouldReplace ? matchedCard.card_id : null }
+      );
+      showToast(shouldReplace ? "기존 카드 혜택을 최신 정보로 교체했습니다." : "카드가 지갑에 등록되었습니다.");
+      $("upload-modal").classList.add("hidden");
+      renderHome();
+      renderWallet();
+      openCardDetailModal(saved.card_id);
+      return;
+    }
+    $("upload-modal").classList.add("hidden");
+    renderHome();
+    renderWallet();
+  });
+}
+
+/** 10. 초기 이벤트 연결 */
+function init() {
+  renderHome();
+  renderHistory();
+  renderWallet();
+  fetchNearbyPlaces();
+  initSwipeNavigation();
+  initBackButtonGuard();
+
+  $("btn-gps-refresh").addEventListener("click", fetchNearbyPlaces);
+  $("btn-open-upload").addEventListener("click", () => openUploadModal("gifticon"));
+  $("btn-close-upload").addEventListener("click", () => $("upload-modal").classList.add("hidden"));
+  $("btn-close-card-detail").addEventListener("click", () => $("card-detail-modal").classList.add("hidden"));
+  $("btn-close-gifticon-detail").addEventListener("click", () => $("gifticon-detail-modal").classList.add("hidden"));
+  $("btn-close-lightbox").addEventListener("click", () => $("image-lightbox").classList.add("hidden"));
+  $("image-lightbox").addEventListener("click", (e) => {
+    if (e.target.id === "image-lightbox") $("image-lightbox").classList.add("hidden");
+  });
+
+  $("tab-upload-gifticon").addEventListener("click", () => setUploadMode("gifticon"));
+  $("tab-upload-card").addEventListener("click", () => setUploadMode("card"));
+  $("upload-file-input").addEventListener("change", (e) => handleFileUpload(e.target.files?.[0]));
+
+  $("my-brands-toggle").addEventListener("click", () => {
+    isBrandsExpanded = !isBrandsExpanded;
+    renderHome();
+  });
+
+  $("btn-close-sheet").addEventListener("click", () => $("result-sheet").classList.add("hidden"));
+  $("res-amount-input").addEventListener("input", renderRecommendationResult);
+  $("btn-clear-amount").addEventListener("click", () => {
+    $("res-amount-input").value = "";
+    renderRecommendationResult();
+  });
+  document.querySelectorAll(".amt-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      $("res-amount-input").value = chip.dataset.chip;
+      renderRecommendationResult();
+    });
+  });
+
+  $("search-input").addEventListener("input", (e) => {
+    const q = e.target.value.trim();
+    const box = $("search-results");
+    if (!q) {
+      box.classList.add("hidden");
+      return;
+    }
+    const matches = searchBrands(q);
+    box.classList.remove("hidden");
+    box.innerHTML =
+      matches
+        .map(
+          (b) =>
+            `<button data-s-id="${b.brandId}" class="w-full text-left px-4 py-3.5 text-sm font-bold hover:bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+              <span>${esc(b.name)}</span>
+              <span class="text-[11px] font-semibold text-slate-400">${esc(getCategoryLabel(b.category))}</span>
+            </button>`
+        )
+        .join("") +
+      `<button id="btn-custom-search" class="w-full text-left px-4 py-3.5 text-xs font-bold text-[#1B56FD] bg-blue-50/40">"${esc(q)}" 일반 가맹점으로 바로 조회 →</button>`;
+
+    box.querySelectorAll("[data-s-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = BRAND_DICTIONARY.find((x) => x.brandId === btn.dataset.sId);
+        box.classList.add("hidden");
+        $("search-input").value = "";
+        openRecommendation({ displayName: b.name, brandId: b.brandId, category: b.category, isShopInShop: false });
+      });
+    });
+
+    $("btn-custom-search")?.addEventListener("click", () => {
+      box.classList.add("hidden");
+      $("search-input").value = "";
+      openRecommendation(normalizeMerchant({ placeName: q }));
+    });
+  });
+
+  $("tab-home").addEventListener("click", () => switchTab(0));
+  $("tab-history").addEventListener("click", () => switchTab(1));
+  $("tab-wallet").addEventListener("click", () => switchTab(2));
+
+  $("btn-reset-demo").addEventListener("click", () => {
+    store = resetStore();
+    historyYearMonth = getCurrentYearMonth();
+    historyFilterType = "all";
+    renderHome();
+    renderHistory();
+    renderWallet();
+    showToast("제이드클래식 공식 약관 기본 데이터로 초기화되었습니다.");
+  });
+}
+
+init();
