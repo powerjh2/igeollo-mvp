@@ -1,4 +1,5 @@
 // src/recommender.js (ES Module · Zero Dependencies)
+import { normalizeBrandId } from "./merchant.js";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const TIE_THRESHOLD_KRW = 100;
@@ -26,15 +27,21 @@ function isWithinSchedule(benefit, now) {
   return true;
 }
 
+function hasBrand(list, targetBrandId) {
+  if (!Array.isArray(list) || list.length === 0) return false;
+  const normTarget = normalizeBrandId(targetBrandId);
+  return list.some((id) => normalizeBrandId(id) === normTarget);
+}
+
 function matchesMerchant(rule, brandId, category) {
-  if (Array.isArray(rule.excluded_brands) && rule.excluded_brands.includes(brandId)) {
+  if (hasBrand(rule.excluded_brands, brandId)) {
     return false;
   }
   if (Array.isArray(rule.excluded_categories) && rule.excluded_categories.includes(category)) {
     return false;
   }
   if (Array.isArray(rule.match_brands) && rule.match_brands.length > 0) {
-    return rule.match_brands.includes(brandId);
+    return hasBrand(rule.match_brands, brandId);
   }
   if (Array.isArray(rule.match_categories) && rule.match_categories.length > 0) {
     return (
@@ -172,13 +179,13 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
     boost?.is_active &&
     boost.remaining_spend_krw > 0 &&
     boost.reward_value_krw > 0 &&
-    getDaysUntil(boost.deadline, now) >= 0
+    (!boost.deadline || getDaysUntil(boost.deadline, now) >= 0)
   ) {
     const marginalRate = boost.reward_value_krw / boost.remaining_spend_krw;
     const effectiveSpend = Math.min(amountKrw, boost.remaining_spend_krw);
     boostValueKrw = Math.round(effectiveSpend * marginalRate);
     const ratePct = (marginalRate * 100).toFixed(1);
-    boostReason = `${boost.goal_label} 잔여 ${boost.remaining_spend_krw.toLocaleString()}원 (한계효율 +${ratePct}%)`;
+    boostReason = `${boost.goal_label || "실적 목표"} 잔여 ${boost.remaining_spend_krw.toLocaleString()}원 (한계효율 +${ratePct}%)`;
   }
 
   const totalValueKrw = bestDirectKrw + boostValueKrw;
@@ -211,6 +218,7 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
 
 export function recommendForAmount(context, store) {
   const { brandId, category, amountKrw, now = new Date() } = context;
+  const normBrandId = normalizeBrandId(brandId);
   const {
     cardCatalogs = [],
     userCardStates = [],
@@ -227,7 +235,7 @@ export function recommendForAmount(context, store) {
   const tier2Badges = [];
 
   for (const gf of userGifticons) {
-    if (gf.status !== "active" || gf.brand_id !== brandId) continue;
+    if (gf.status !== "active" || normalizeBrandId(gf.brand_id) !== normBrandId) continue;
     const daysLeft = getDaysUntil(gf.expires_at, now);
     if (daysLeft < 0) continue;
 
@@ -250,7 +258,7 @@ export function recommendForAmount(context, store) {
     const catalog = catalogMap.get(state.card_id);
     if (!catalog) continue;
     for (const v of catalog.vouchers || []) {
-      if (!matchesMerchant(v, brandId, category)) continue;
+      if (!matchesMerchant(v, normBrandId, category)) continue;
       const vState = (state.used_vouchers || {})[v.voucher_id] || { used_count: 0 };
       if (v.annual_count_limit != null && vState.used_count >= v.annual_count_limit) continue;
       const daysLeft = getDaysUntil(vState.expires_at, now);
@@ -275,14 +283,14 @@ export function recommendForAmount(context, store) {
   for (const state of userCardStates) {
     const catalog = catalogMap.get(state.card_id);
     if (!catalog) continue;
-    cardResults.push(evaluateCard(catalog, state, { ...context, now }, pooledMap, userSettings));
+    cardResults.push(evaluateCard(catalog, state, { ...context, brandId: normBrandId, now }, pooledMap, userSettings));
   }
 
   const promoResults = [];
   for (const p of userPayPromos) {
     if (!p.is_active) continue;
     if (getDaysUntil(p.expires_at, now) < 0) continue;
-    if (!matchesMerchant(p, brandId, category)) continue;
+    if (!matchesMerchant(p, normBrandId, category)) continue;
     if (p.min_tx_amount != null && amountKrw < p.min_tx_amount) continue;
 
     const remDaily =
@@ -305,7 +313,7 @@ export function recommendForAmount(context, store) {
         const stackedCard = evaluateCard(
           linkedCatalog,
           linkedState,
-          { ...context, now },
+          { ...context, brandId: normBrandId, now },
           pooledMap,
           userSettings,
           { requireStackableWithPromo: true }
@@ -344,7 +352,7 @@ export function recommendForAmount(context, store) {
 
   const localResults = [];
   for (const lc of userLocalCurrencies) {
-    if (!matchesMerchant(lc, brandId, category)) continue;
+    if (!matchesMerchant(lc, normBrandId, category)) continue;
 
     const paybackActive =
       lc.payback_event_rate > 0 &&
@@ -415,22 +423,23 @@ export function recommendPayment(context, store) {
   }
 
   const { brandId, category, now = new Date() } = context;
+  const normBrandId = normalizeBrandId(brandId);
   const breakpoints = new Set([0]);
 
   for (const catalog of store.cardCatalogs || []) {
     for (const b of catalog.benefits || []) {
-      if (matchesMerchant(b, brandId, category) && b.min_tx_amount > 0) {
+      if (matchesMerchant(b, normBrandId, category) && b.min_tx_amount > 0) {
         breakpoints.add(b.min_tx_amount);
       }
     }
     for (const v of catalog.vouchers || []) {
-      if (matchesMerchant(v, brandId, category) && v.min_tx_amount > 0) {
+      if (matchesMerchant(v, normBrandId, category) && v.min_tx_amount > 0) {
         breakpoints.add(v.min_tx_amount);
       }
     }
   }
   for (const p of store.userPayPromos || []) {
-    if (p.is_active && matchesMerchant(p, brandId, category) && p.min_tx_amount > 0) {
+    if (p.is_active && matchesMerchant(p, normBrandId, category) && p.min_tx_amount > 0) {
       breakpoints.add(p.min_tx_amount);
     }
   }
@@ -439,7 +448,7 @@ export function recommendPayment(context, store) {
   const rawBrackets = sortedPoints.map((minAmt, idx) => {
     const nextAmt = sortedPoints[idx + 1] ?? null;
     const sampleAmount = nextAmt ? Math.max(minAmt, Math.floor((minAmt + nextAmt) / 2)) : Math.max(minAmt, 10000);
-    const res = recommendForAmount({ ...context, amountKrw: sampleAmount, now }, store);
+    const res = recommendForAmount({ ...context, brandId: normBrandId, amountKrw: sampleAmount, now }, store);
     return {
       minAmountKrw: minAmt,
       maxAmountKrw: nextAmt ? nextAmt - 1 : null,
