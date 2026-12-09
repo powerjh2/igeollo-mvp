@@ -8,7 +8,7 @@ const DEFAULT_STORE = {
   userSettings: {
     mileage_value_krw: { korean_air: 15, asiana: 14, default: 15 },
     default_opportunity_cost_threshold_percent: 3.0,
-    active_pay_methods: ["samsung_pay", "naver_pay", "toss_pay", "toss_facepay"],
+    active_pay_methods: ["samsung_pay", "naver_pay", "toss_pay"],
     gps_auto_detect: true,
   },
   cardCatalogs: [
@@ -154,9 +154,9 @@ const DEFAULT_STORE = {
   userGifticons: [],
   userLocalCurrencies: [
     {
-      currency_id: "suncheon_love",
-      name: "순천사랑상품권",
-      region_code: "46150",
+      currency_id: "local_voucher",
+      name: "지역상품권",
+      region_code: "KR",
       pre_discount_rate: 10.0,
       payback_event_rate: 0.0,
       payback_event_end_date: null,
@@ -167,39 +167,47 @@ const DEFAULT_STORE = {
       excluded_brands: ["emart", "homeplus", "lottemart", "coupang"],
     },
   ],
-  userPayPromos: [
-    {
-      promo_id: "promo_toss_facepay",
-      pay_method: "toss_facepay",
-      title: "토스 페이스페이 20% 적립",
-      is_active: true,
-      rate_percent: 20.0,
-      flat_discount_krw: 0,
-      min_tx_amount: 0,
-      max_discount_per_tx: 2000,
-      daily_limit_krw: 2000,
-      monthly_limit_krw: 60000,
-      used_today_krw: 0,
-      used_month_krw: 0,
-      expires_at: "2026-12-31",
-      excluded_categories: ["online_mall"],
-      linked_card_id: "hana_jade_classic",
-      stackable_with_card: true,
-    },
-  ],
+  userPayPromos: [],
+  paymentHistory: [],
 };
 
 export function loadStore() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : structuredClone(DEFAULT_STORE);
+    if (!raw) return structuredClone(DEFAULT_STORE);
+    const data = JSON.parse(raw);
+
+    // 기존 사용자 데이터 호환 마이그레이션 (기프티콘·카드 보존)
+    if (!Array.isArray(data.paymentHistory)) data.paymentHistory = [];
+    data.userPayPromos = []; // 토스 페이스페이 프로모션 제거 반영
+    if (Array.isArray(data.userLocalCurrencies)) {
+      for (const lc of data.userLocalCurrencies) {
+        if (lc.name === "순천사랑상품권") lc.name = "지역상품권";
+      }
+    }
+    return data;
   } catch {
     return structuredClone(DEFAULT_STORE);
   }
 }
 
 export function saveStore(store) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+  } catch (err) {
+    // localStorage 용량 초과 시 가장 오래된 기프티콘 이미지부터 정리 후 재시도
+    const withImg = (store.userGifticons || []).filter((g) => g.image_data_url);
+    if (withImg.length > 0) {
+      withImg[withImg.length - 1].image_data_url = null;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+        return;
+      } catch {
+        // noop
+      }
+    }
+    console.error("[store.js] 저장 실패:", err);
+  }
 }
 
 export function resetStore() {
@@ -219,11 +227,21 @@ export function addGifticon(store, gf) {
     remaining_balance_krw: gf.face_value_krw ? Number(gf.face_value_krw) : null,
     expires_at: gf.expires_at || null,
     barcode: gf.barcode || null,
+    image_data_url: gf.image_data_url || null,
     status: "active",
   };
   store.userGifticons.unshift(newItem);
   saveStore(store);
   return newItem;
+}
+
+export function updateGifticon(store, gifticonId, updater) {
+  const target = store.userGifticons.find((g) => g.gifticon_id === gifticonId);
+  if (!target) return null;
+  updater(target);
+  if (target.brand_id) target.brand_id = normalizeBrandId(target.brand_id) || target.brand_id;
+  saveStore(store);
+  return target;
 }
 
 export function deleteGifticon(store, gifticonId) {
@@ -236,6 +254,23 @@ export function markGifticonUsed(store, gifticonId) {
   if (target) {
     target.status = "used";
     target.remaining_balance_krw = 0;
+    target.image_data_url = null; // 사용 완료 시 이미지 정리로 저장 공간 확보
+
+    if (!Array.isArray(store.paymentHistory)) store.paymentHistory = [];
+    store.paymentHistory.unshift({
+      tx_id: `tx_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      merchantName: target.brand_name || "기프티콘",
+      category: "all",
+      amountKrw: target.face_value_krw || 0,
+      methodType: "gifticon",
+      methodId: target.gifticon_id,
+      methodName: `기프티콘 · ${target.item_name}`,
+      matchedBenefitId: null,
+      directSavingsKrw: target.face_value_krw || 0,
+      totalValueKrw: target.face_value_krw || 0,
+      effectiveRatePercent: 100,
+    });
   }
   saveStore(store);
 }
@@ -259,7 +294,6 @@ function normalizeParsedBrandLabels(rawLabels) {
 export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) {
   const cardId = replaceCardId || `card_${Date.now()}`;
 
-  // 1) 전월 실적 구간을 min_spend 오름차순으로 정렬하고 tier_index를 0, 1, 2...로 통일
   const rawTiers =
     Array.isArray(parsedCard.prev_month_tiers) && parsedCard.prev_month_tiers.length
       ? [...parsedCard.prev_month_tiers]
@@ -276,7 +310,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
     };
   });
 
-  // 2) 혜택 정규화 (브랜드 ID 표준화, tier 매핑, 일반 택시/해외 전 가맹점 자동 보완)
   const rawBenefits = Array.isArray(parsedCard.benefits) ? parsedCard.benefits : [];
   const benefits = rawBenefits.map((b, idx) => {
     const normBrands = Array.isArray(b.match_brands)
@@ -285,7 +318,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
 
     const cats = Array.isArray(b.match_categories) ? [...b.match_categories] : ["all"];
 
-    // 택시 혜택에 특정 앱(kakaot/ut)만 있고 일반 택시가 누락된 경우 자동 보완
     if (normBrands && normBrands.length > 0 && /택시/.test(b.title || "") && !normBrands.includes("taxi")) {
       normBrands.unshift("taxi");
     }
@@ -305,7 +337,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
     };
   });
 
-  // 해외 전 가맹점(overseas)이 브랜드 한정 혜택에 묶여 누락되는 경우 별도 혜택으로 자동 분리
   const hasPureOverseas = benefits.some(
     (b) => b.match_categories.includes("overseas") && !b.match_brands
   );
@@ -324,7 +355,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
     }
   }
 
-  // 3) 한도 무제한 기본적립 + 개별 한도 혜택이 공존할 때 구간 total_monthly_limit 과적용 방지
   const hasUnlimitedBase = benefits.some(
     (b) => b.match_categories.includes("all") && !b.match_brands && b.monthly_limit_krw == null
   );
@@ -335,7 +365,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
     }
   }
 
-  // 4) 바우처 정규화 (호텔 다이닝 바우처가 일반 식당(restaurant)을 오매칭하지 않도록 차단)
   const vouchers = (Array.isArray(parsedCard.vouchers) ? parsedCard.vouchers : []).map((v, idx) => {
     const normBrands = Array.isArray(v.match_brands)
       ? Array.from(new Set(v.match_brands.map((id) => normalizeBrandId(id)).filter(Boolean)))
@@ -368,7 +397,6 @@ export function addParsedCard(store, parsedCard, { replaceCardId = null } = {}) 
     raw_parsed_at: new Date().toISOString(),
   };
 
-  // 신규 등록 카드는 즉시 주요 혜택을 확인할 수 있도록 첫 유실적 구간(min_spend > 0)을 기본 달성 구간으로 설정
   const firstPaidTier = tiers.find((t) => t.min_spend > 0);
   const defaultTier = firstPaidTier ? firstPaidTier.tier_index : 0;
 
@@ -446,43 +474,93 @@ export function deleteCard(store, cardId) {
   saveStore(store);
 }
 
-export function recordPaymentComplete(store, option, amountKrw) {
-  if (!amountKrw || amountKrw <= 0) return;
+export function recordPaymentComplete(store, option, amountKrw, merchantInfo = {}) {
+  if (!amountKrw || amountKrw <= 0) return null;
 
+  let boostDeducted = 0;
   if (option.type === "card") {
     const state = store.userCardStates.find((s) => s.card_id === option.id);
-    if (!state) return;
-    state.used_total_discount_krw = (state.used_total_discount_krw || 0) + (option.directSavingsKrw || 0);
-    if (option.matchedBenefitId) {
-      if (!state.used_by_benefit) state.used_by_benefit = {};
-      if (!state.used_by_benefit[option.matchedBenefitId]) {
-        state.used_by_benefit[option.matchedBenefitId] = { used_krw: 0, used_count: 0 };
+    if (state) {
+      state.used_total_discount_krw = (state.used_total_discount_krw || 0) + (option.directSavingsKrw || 0);
+      if (option.matchedBenefitId) {
+        if (!state.used_by_benefit) state.used_by_benefit = {};
+        if (!state.used_by_benefit[option.matchedBenefitId]) {
+          state.used_by_benefit[option.matchedBenefitId] = { used_krw: 0, used_count: 0 };
+        }
+        state.used_by_benefit[option.matchedBenefitId].used_krw += option.directSavingsKrw || 0;
+        state.used_by_benefit[option.matchedBenefitId].used_count += 1;
       }
-      state.used_by_benefit[option.matchedBenefitId].used_krw += option.directSavingsKrw || 0;
-      state.used_by_benefit[option.matchedBenefitId].used_count += 1;
-    }
-    if (state.spend_goal_boost?.is_active) {
-      state.spend_goal_boost.remaining_spend_krw = Math.max(
-        0,
-        state.spend_goal_boost.remaining_spend_krw - amountKrw
-      );
-      if (state.spend_goal_boost.remaining_spend_krw === 0) {
-        state.spend_goal_boost.is_active = false;
+      if (state.spend_goal_boost?.is_active) {
+        boostDeducted = Math.min(amountKrw, state.spend_goal_boost.remaining_spend_krw || 0);
+        state.spend_goal_boost.remaining_spend_krw = Math.max(
+          0,
+          (state.spend_goal_boost.remaining_spend_krw || 0) - amountKrw
+        );
+        if (state.spend_goal_boost.remaining_spend_krw === 0) {
+          state.spend_goal_boost.is_active = false;
+        }
       }
+      state.last_synced_at = new Date().toISOString();
     }
-    state.last_synced_at = new Date().toISOString();
   } else if (option.type === "local_currency") {
     const lc = store.userLocalCurrencies.find((c) => c.currency_id === option.id);
     if (lc && lc.estimated_balance_krw != null) {
       lc.estimated_balance_krw = Math.max(0, lc.estimated_balance_krw - amountKrw);
     }
-  } else if (option.type === "pay_promo") {
-    const p = store.userPayPromos.find((x) => x.promo_id === option.id);
-    if (p) {
-      const used = Math.min(amountKrw * (p.rate_percent / 100), p.max_discount_per_tx ?? Infinity);
-      p.used_today_krw = (p.used_today_krw || 0) + Math.round(used);
-      p.used_month_krw = (p.used_month_krw || 0) + Math.round(used);
+  }
+
+  if (!Array.isArray(store.paymentHistory)) store.paymentHistory = [];
+  const tx = {
+    tx_id: `tx_${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    merchantName: merchantInfo.displayName || "일반 가맹점",
+    category: merchantInfo.category || "all",
+    amountKrw,
+    methodType: option.type,
+    methodId: option.id,
+    methodName: option.name,
+    matchedBenefitId: option.matchedBenefitId || null,
+    directSavingsKrw: option.directSavingsKrw || 0,
+    totalValueKrw: option.totalValueKrw || 0,
+    effectiveRatePercent: option.effectiveRatePercent || 0,
+    boostDeducted,
+  };
+  store.paymentHistory.unshift(tx);
+  saveStore(store);
+  return tx;
+}
+
+/** 결제 이력 삭제 시 차감되었던 한도·잔액 복원 */
+export function deletePaymentHistory(store, txId) {
+  if (!Array.isArray(store.paymentHistory)) return;
+  const tx = store.paymentHistory.find((t) => t.tx_id === txId);
+  if (!tx) return;
+
+  if (tx.methodType === "card") {
+    const st = store.userCardStates.find((s) => s.card_id === tx.methodId);
+    if (st) {
+      st.used_total_discount_krw = Math.max(0, (st.used_total_discount_krw || 0) - (tx.directSavingsKrw || 0));
+      if (tx.matchedBenefitId && st.used_by_benefit?.[tx.matchedBenefitId]) {
+        st.used_by_benefit[tx.matchedBenefitId].used_krw = Math.max(
+          0,
+          (st.used_by_benefit[tx.matchedBenefitId].used_krw || 0) - (tx.directSavingsKrw || 0)
+        );
+        st.used_by_benefit[tx.matchedBenefitId].used_count = Math.max(
+          0,
+          (st.used_by_benefit[tx.matchedBenefitId].used_count || 0) - 1
+        );
+      }
+      if (tx.boostDeducted > 0 && st.spend_goal_boost) {
+        st.spend_goal_boost.remaining_spend_krw = (st.spend_goal_boost.remaining_spend_krw || 0) + tx.boostDeducted;
+      }
+    }
+  } else if (tx.methodType === "local_currency") {
+    const lc = store.userLocalCurrencies.find((c) => c.currency_id === tx.methodId);
+    if (lc && lc.estimated_balance_krw != null) {
+      lc.estimated_balance_krw += tx.amountKrw || 0;
     }
   }
+
+  store.paymentHistory = store.paymentHistory.filter((t) => t.tx_id !== txId);
   saveStore(store);
 }
