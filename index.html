@@ -21,7 +21,7 @@
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
-    /* 모바일 엄지 드래그에 최적화된 슬라이더 스타일 */
+    /* 모바일 엄지 드래그 최적화 슬라이더 */
     input[type="range"] {
       -webkit-appearance: none;
       appearance: none;
@@ -127,6 +127,9 @@
             <h2 class="text-xs font-bold tracking-wide text-slate-500 px-1">업종으로 빠르게 보기</h2>
             <div id="category-grid" class="grid grid-cols-4 gap-2.5"></div>
           </section>
+
+          <!-- 샘플 광고 슬롯 #1: 홈 최하단 저피로 띠배너 -->
+          <section id="home-ad-slot"></section>
         </div>
       </main>
 
@@ -134,6 +137,9 @@
       <main id="view-history" class="w-full h-full shrink-0 overflow-y-auto px-5 pt-2 pb-16">
         <div class="max-w-md mx-auto space-y-4">
           <section id="history-summary"></section>
+          <section id="history-filter"></section>
+          <!-- 샘플 광고 슬롯 #3: 소비 패턴 기반 맞춤 카드 제휴(CPA) 네이티브 카드 -->
+          <section id="history-ad-slot"></section>
           <section id="history-list" class="space-y-3"></section>
         </div>
       </main>
@@ -145,7 +151,10 @@
           <section id="cards-section" class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-3"></section>
           <section id="local-currency-section" class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-4"></section>
           <section id="mileage-section" class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-3"></section>
-          <section id="guide-section" class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100"></section>
+          <section id="guide-section" class="bg-white rounded-3xl p-5 shadow-sm border border-slate-100 space-y-3"></section>
+
+          <!-- 샘플 광고 슬롯 #4B: 설정 탭 하단 저피로 띠배너 -->
+          <section id="wallet-ad-slot"></section>
 
           <button id="btn-reset-demo" class="w-full py-3.5 rounded-2xl text-xs font-bold text-slate-400 bg-slate-200/70 active:scale-95 transition">
             초기 기본 데이터로 리셋 (제이드클래식 공식 약관 기준)
@@ -178,7 +187,7 @@
         <button id="btn-close-sheet" class="px-3.5 py-2 text-xs font-bold text-slate-600 bg-white rounded-full shadow-sm active:scale-95">닫기</button>
       </div>
 
-      <!-- 금액 입력 + 빠른 칩 (10만원 이상 포함) -->
+      <!-- 금액 입력 + 빠른 칩 -->
       <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100 space-y-2.5">
         <div class="flex gap-2">
           <input id="res-amount-input" type="number" inputmode="numeric" placeholder="금액 미입력 시 구간별 추천"
@@ -196,7 +205,7 @@
         </div>
       </div>
 
-      <!-- 추천 결과 본문 -->
+      <!-- 추천 결과 본문 (+ 하단 쿠폰 제휴 샘플 #2) -->
       <div id="res-body" class="space-y-3 pb-4"></div>
     </div>
   </div>
@@ -278,9 +287,10 @@
     <img id="lightbox-img" src="" alt="기프티콘 이미지" class="max-w-full max-h-[84vh] rounded-2xl object-contain shadow-2xl" />
   </div>
 
-  <!-- 화면 8: 결제 완료 임팩트(타격감) 오버레이 -->
-  <div id="pay-impact-overlay" class="hidden fixed inset-0 z-[70] bg-[#0F172A]/82 backdrop-blur-sm flex items-center justify-center p-6">
+  <!-- 화면 8: 결제 완료 임팩트 오버레이 (바깥 터치로 수동 닫기 + 하단 배너 샘플 #4A) -->
+  <div id="pay-impact-overlay" class="hidden fixed inset-0 z-[70] bg-[#0F172A]/82 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6">
     <canvas id="impact-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+
     <div id="impact-card" class="relative z-10 w-full max-w-xs bg-[#0F172A] border border-white/15 rounded-[32px] p-7 text-center text-white shadow-2xl space-y-3.5">
       <div class="w-16 h-16 rounded-full bg-[#00C896]/20 border-2 border-[#00C896] flex items-center justify-center mx-auto shadow-lg shadow-emerald-500/25">
         <svg class="w-8 h-8 text-[#00C896]" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
@@ -292,6 +302,13 @@
       <div id="impact-title" class="text-sm font-extrabold text-slate-100"></div>
       <div id="impact-sub" class="text-xs text-slate-400"></div>
       <div id="impact-month-badge" class="inline-block mt-1 px-3.5 py-1.5 rounded-full bg-[#1B56FD]/25 border border-[#1B56FD]/50 text-[11px] font-extrabold text-blue-200 tabular-nums"></div>
+    </div>
+
+    <!-- 샘플 광고 슬롯 #4A: 결제 완료 카드 하단 스폰서 띠배너 -->
+    <div id="impact-ad-slot" class="relative z-10 w-full max-w-xs"></div>
+
+    <div class="relative z-10 text-[11px] font-semibold text-white/60 pointer-events-none">
+      바깥 영역을 터치하면 닫힙니다
     </div>
   </div>
 
