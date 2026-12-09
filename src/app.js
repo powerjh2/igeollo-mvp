@@ -24,6 +24,7 @@ import {
   recordPaymentComplete,
   deletePaymentHistory,
 } from "./store.js";
+import { prepareCardImageSlices } from "./image-slicer.js";
 
 let store = loadStore();
 let activeMerchant = null;
@@ -251,7 +252,6 @@ function armBackGuard() {
 }
 
 function initBackButtonGuard() {
-  // 초기에는 replaceState만 실행하고, 실제 사용자 터치 시점에 pushState로 무장해야 크롬이 건너뛰지 않음
   try {
     history.replaceState({ igeolloRoot: true }, "");
   } catch {
@@ -273,7 +273,6 @@ function initBackButtonGuard() {
   window.addEventListener("popstate", () => {
     backGuardArmed = false;
 
-    // 1) 열린 팝업/시트 최상위부터 닫기
     const closeOrder = [
       "pay-impact-overlay",
       "image-lightbox",
@@ -292,14 +291,12 @@ function initBackButtonGuard() {
       }
     }
 
-    // 2) 결제이력·설정 탭에서는 결제 추천 홈으로 복귀
     if (activeTabIndex !== 0) {
       switchTab(0);
       armBackGuard();
       return;
     }
 
-    // 3) 홈 화면에서 1회 뒤로가기 시 2초간 종료 대기 (pushState 하지 않으므로 2회째에 자연 종료)
     lastBackPressAt = Date.now();
     showToast("한 번 더 누르면 앱이 종료됩니다.", 2000);
     clearTimeout(backGuardTimer);
@@ -537,7 +534,6 @@ function renderHome() {
     });
   });
 
-  // 샘플 #1: 홈 최하단 저피로 띠배너
   const homeAd = $("home-ad-slot");
   homeAd.innerHTML = renderSampleBannerHtml({
     slotId: "home_banner",
@@ -564,17 +560,14 @@ function renderHistory() {
   const monthList = getMonthTransactions(historyYearMonth);
   const isCurrentMonth = historyYearMonth >= getCurrentYearMonth();
 
-  // 수단별 통계 집계
   const byType = {
     card: { count: 0, saved: 0 },
     local_currency: { count: 0, saved: 0 },
     gifticon: { count: 0, saved: 0 },
   };
   let monthSpend = 0;
-  let monthSaved = 0;
   for (const tx of monthList) {
     monthSpend += tx.amountKrw || 0;
-    monthSaved += tx.totalValueKrw || 0;
     const key = byType[tx.methodType] ? tx.methodType : "card";
     byType[key].count += 1;
     byType[key].saved += tx.totalValueKrw || 0;
@@ -590,7 +583,6 @@ function renderHistory() {
 
   $("history-summary").innerHTML = `
     <div class="bg-[#0F172A] text-white rounded-3xl p-5 shadow-lg shadow-slate-900/10 space-y-3.5">
-      <!-- 월 이동 컨트롤 -->
       <div class="flex items-center justify-between">
         <button id="btn-hist-prev" class="w-8 h-8 rounded-full bg-white/10 text-white text-xs font-extrabold active:scale-90 transition">&lt;</button>
         <div class="text-center">
@@ -607,7 +599,6 @@ function renderHistory() {
         <div class="text-3xl font-black tracking-tight tabular-nums text-white mt-0.5">+${filteredSaved.toLocaleString()}원</div>
       </div>
 
-      <!-- 수단별 절감 요약 -->
       <div class="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/10 text-center">
         <div class="rounded-xl bg-white/5 py-2 px-1">
           <div class="text-[10px] text-slate-400">카드</div>
@@ -629,7 +620,6 @@ function renderHistory() {
       </div>
     </div>`;
 
-  // 수단 필터 칩
   const filterDefs = [
     { id: "all", label: `전체 (${monthList.length})` },
     { id: "card", label: `카드 (${byType.card.count})` },
@@ -650,10 +640,9 @@ function renderHistory() {
         .join("")}
     </div>`;
 
-  // 샘플 #3: 소비 패턴 기반 맞춤 카드 제휴(CPA) 네이티브 카드
   const histAd = $("history-ad-slot");
   if (isAdSamplesEnabled()) {
-    const estExtra = monthSpend > 0 ? Math.max(5000, Math.round(monthSpend * 0.035 / 100) * 100) : 18000;
+    const estExtra = monthSpend > 0 ? Math.max(5000, Math.round((monthSpend * 0.035) / 100) * 100) : 18000;
     histAd.innerHTML = `
       <button data-sample-ad="card_cpa" class="w-full text-left p-4 rounded-3xl bg-gradient-to-r from-[#1B56FD]/10 to-[#00C896]/10 border border-[#1B56FD]/20 space-y-1.5 active:scale-[0.99] transition">
         <div class="flex items-center justify-between">
@@ -776,7 +765,6 @@ function playCheckoutImpact({ opt, amountKrw }) {
   const { totalSaved } = getThisMonthStats();
   monthBadge.textContent = `이번 달 누적 절감 +${totalSaved.toLocaleString()}원`;
 
-  // 샘플 #4A: 결제 완료 팝업 하단 스폰서 띠배너 (피로도 체감 테스트)
   impactAd.innerHTML = renderSampleBannerHtml({
     slotId: "impact_banner",
     tag: "AD · #4A",
@@ -791,7 +779,6 @@ function playCheckoutImpact({ opt, amountKrw }) {
   void card.offsetWidth;
   card.classList.add("animate-pop-bounce");
 
-  // 절감액 카운트업
   const start = performance.now();
   const duration = 520;
   const tickCount = (now) => {
@@ -803,7 +790,6 @@ function playCheckoutImpact({ opt, amountKrw }) {
   };
   requestAnimationFrame(tickCount);
 
-  // 캔버스 파티클 폭죽
   const canvas = $("impact-canvas");
   const ctx = canvas.getContext("2d");
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -860,7 +846,6 @@ function playCheckoutImpact({ opt, amountKrw }) {
   };
   impactRafId = requestAnimationFrame(drawParticles);
 
-  // 팝업 카드 내부 터치는 닫히지 않고, 바깥 어두운 영역 터치 시에만 닫힘
   card.onclick = (e) => e.stopPropagation();
   overlay.onclick = (e) => {
     if (e.target === overlay) {
@@ -1002,7 +987,6 @@ function renderRecommendationResult() {
       .join("");
   }
 
-  // 샘플 #2: 결제 추천 시트 최하단 할인 기프티콘·쿠폰 제휴(CPS) 카드
   if (isAdSamplesEnabled()) {
     html += `
       <div class="pt-1">
@@ -1103,7 +1087,6 @@ function calcBoostRateText(rem, reward) {
 }
 
 function renderWallet() {
-  // 1) 보유 기프티콘
   const activeGifticons = store.userGifticons.filter((g) => g.status === "active");
   $("gifticon-wallet-section").innerHTML = `
     <div class="flex items-center justify-between">
@@ -1137,7 +1120,6 @@ function renderWallet() {
         : `<p class="text-xs text-slate-400">사용 가능한 기프티콘이 없습니다.</p>`
     }`;
 
-  // 2) 보유 카드 & 실적 채우기 부스트
   const catalogMap = new Map(store.cardCatalogs.map((c) => [c.card_id, c]));
   $("cards-section").innerHTML = `
     <div class="flex items-center justify-between">
@@ -1208,7 +1190,6 @@ function renderWallet() {
         .join("")}
     </div>`;
 
-  // 3) 지역상품권 (이름·잔액 직접 수정 및 빠른 충전 버튼)
   const lc = store.userLocalCurrencies?.[0];
   if (lc) {
     $("local-currency-section").innerHTML = `
@@ -1249,7 +1230,6 @@ function renderWallet() {
       </label>`;
   }
 
-  // 4) 대한항공 마일리지 원화 가치
   $("mileage-section").innerHTML = renderSliderControl({
     id: "sl-mile",
     label: "대한항공 마일리지 원화 가치",
@@ -1263,7 +1243,6 @@ function renderWallet() {
     defaultVal: 15,
   });
 
-  // 5) 추천 우선순위 가이드 + 샘플 광고 미리보기 토글
   $("guide-section").innerHTML = `
     <details class="group">
       <summary class="flex items-center justify-between cursor-pointer list-none">
@@ -1302,7 +1281,6 @@ function renderWallet() {
       <input id="chk-ad-samples" type="checkbox" ${isAdSamplesEnabled() ? "checked" : ""} class="w-5 h-5 accent-[#1B56FD] shrink-0" />
     </label>`;
 
-  // 샘플 #4B: 설정 탭 하단 저피로 띠배너
   const walletAd = $("wallet-ad-slot");
   walletAd.innerHTML = renderSampleBannerHtml({
     slotId: "wallet_banner",
@@ -1385,7 +1363,6 @@ function bindWalletEvents() {
     });
   });
 
-  // 지역상품권 이름·잔액 수정 (포커스 유지)
   const lc = store.userLocalCurrencies?.[0];
   $("lc-name-input")?.addEventListener("input", (e) => {
     if (!lc) return;
@@ -1414,7 +1391,6 @@ function bindWalletEvents() {
     });
   });
 
-  // 슬라이더 드래그 시 DOM 재생성 없이 값·배지·프리셋만 즉시 갱신
   const applySliderValue = (id, rawVal) => {
     let clamped = Number(rawVal);
     let unit = "%";
@@ -1915,7 +1891,7 @@ function bindCardDetailEvents(cat) {
   });
 }
 
-/** 9. 제미나이 AI 등록 모달 및 이미지 자동 압축 */
+/** 9. 제미나이 AI 등록 모달 및 이미지 자동 압축 · 스크롤 캡처 분할 */
 function openUploadModal(mode = "gifticon") {
   setUploadMode(mode);
   $("upload-modal").classList.remove("hidden");
@@ -1939,10 +1915,11 @@ function setUploadMode(mode) {
     : "py-2.5 text-xs font-bold rounded-xl text-slate-500 transition";
 
   $("upload-file-input").accept = isGf ? "image/*" : "application/pdf,image/*";
-  $("upload-guide-title").textContent = isGf ? "기프티콘 이미지 선택" : "카드 상품설명서 PDF 또는 혜택 캡처";
+  $("upload-file-input").multiple = !isGf;
+  $("upload-guide-title").textContent = isGf ? "기프티콘 이미지 선택" : "카드 설명서 PDF · 스크롤 캡처";
   $("upload-guide-sub").textContent = isGf
     ? "고화질 사진은 자동 압축되며, 팝업 확인용 사진도 함께 저장됩니다"
-    : "PDF는 4.2MB 이하, 캡처 이미지는 자동 압축됩니다";
+    : "긴 스크롤 캡처는 자동 분할 분석 후 원본을 저장하지 않고 폐기합니다 (여러 장 선택 가능)";
 }
 
 function compressImageToDataUrl(file, maxDim = 1280, quality = 0.82) {
@@ -1989,21 +1966,46 @@ function readPdfToDataUrl(file) {
   });
 }
 
-async function handleFileUpload(file) {
-  if (!file) return;
+async function handleFileUpload(fileList) {
+  if (!fileList || fileList.length === 0) return;
+  const loadingTextEl = $("upload-loading")?.querySelector("p");
+
   $("upload-error").classList.add("hidden");
   $("upload-preview-form").classList.add("hidden");
   $("upload-dropzone").classList.add("hidden");
   $("upload-loading").classList.remove("hidden");
 
   try {
-    const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    const encoded = isPdf ? await readPdfToDataUrl(file) : await compressImageToDataUrl(file, 1280, 0.82);
-
+    let filesToSend = [];
     let savedThumbUrl = null;
-    if (uploadMode === "gifticon" && !isPdf) {
+
+    if (uploadMode === "gifticon") {
+      const file = fileList[0];
+      if (loadingTextEl) loadingTextEl.textContent = "기프티콘 이미지를 분석하고 있습니다...";
+      const encoded = await compressImageToDataUrl(file, 1280, 0.82);
       const thumb = await compressImageToDataUrl(file, 640, 0.62);
       savedThumbUrl = thumb.base64Data;
+      filesToSend = [encoded];
+    } else {
+      const firstFile = fileList[0];
+      const isPdf =
+        firstFile.type === "application/pdf" ||
+        firstFile.name.toLowerCase().endsWith(".pdf");
+
+      if (isPdf) {
+        if (loadingTextEl) loadingTextEl.textContent = "카드 PDF를 분석하고 있습니다... (약 10~20초)";
+        const encoded = await readPdfToDataUrl(firstFile);
+        filesToSend = [encoded];
+      } else {
+        if (loadingTextEl) loadingTextEl.textContent = "캡처 해상도 확인 및 자동 분할 준비 중...";
+        const sliced = await prepareCardImageSlices(fileList);
+        filesToSend = sliced.files;
+        if (loadingTextEl) {
+          loadingTextEl.textContent = sliced.wasSliced
+            ? `긴 스크롤 이미지 → ${sliced.sliceCount}조각 자동 분할 완료 (${sliced.totalKB}KB) · AI 분석 중...`
+            : `캡처 ${sliced.sliceCount}장 압축 완료 (${sliced.totalKB}KB) · AI 분석 중...`;
+        }
+      }
     }
 
     const res = await fetch("/.netlify/functions/parse", {
@@ -2011,10 +2013,12 @@ async function handleFileUpload(file) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         mode: uploadMode,
-        mimeType: encoded.mimeType,
-        base64Data: encoded.base64Data,
+        files: filesToSend,
       }),
     });
+
+    // 카드 분석용 분할 이미지는 전송 직후 참조를 끊어 즉시 폐기 (저장 안 함)
+    filesToSend = [];
 
     const rawText = await res.text();
     let data = null;
@@ -2036,6 +2040,7 @@ async function handleFileUpload(file) {
     $("upload-dropzone").classList.remove("hidden");
   } finally {
     $("upload-loading").classList.add("hidden");
+    if (loadingTextEl) loadingTextEl.textContent = "AI가 내용을 분석하고 있습니다... (약 10~20초 소요)";
   }
 }
 
@@ -2188,7 +2193,7 @@ function init() {
 
   $("tab-upload-gifticon").addEventListener("click", () => setUploadMode("gifticon"));
   $("tab-upload-card").addEventListener("click", () => setUploadMode("card"));
-  $("upload-file-input").addEventListener("change", (e) => handleFileUpload(e.target.files?.[0]));
+  $("upload-file-input").addEventListener("change", (e) => handleFileUpload(e.target.files));
 
   $("my-brands-toggle").addEventListener("click", () => {
     isBrandsExpanded = !isBrandsExpanded;
