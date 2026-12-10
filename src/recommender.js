@@ -52,7 +52,7 @@ function matchesMerchant(rule, brandId, category) {
   return true;
 }
 
-function buildPooledUsageMap(userCardStates) {
+export function buildPooledUsageMap(userCardStates = []) {
   const pooled = {};
   for (const state of userCardStates) {
     if (state.limit_sharing_mode !== "pooled" || !state.shared_limit_group_id) continue;
@@ -70,6 +70,88 @@ function buildPooledUsageMap(userCardStates) {
     }
   }
   return pooled;
+}
+
+/** 홈 화면 배지 · 카드 상세 팝업 · 추천 엔진이 공통 사용하는 혜택 상태 계산기 */
+export function getBenefitStatus(catalog, state, benefit, pooledMap = {}) {
+  const achievedTier = state?.achieved_tier_index ?? 0;
+  const requiredTier = benefit?.required_tier_index ?? 0;
+  const isTierMet = achievedTier >= requiredTier;
+
+  const activeTier =
+    (catalog?.prev_month_tiers || []).find((t) => t.tier_index === achievedTier) || {
+      tier_index: 0,
+      total_monthly_limit: null,
+    };
+
+  const groupUsage =
+    state?.limit_sharing_mode === "pooled" && state?.shared_limit_group_id
+      ? pooledMap[state.shared_limit_group_id]
+      : null;
+
+  const usedTotal = groupUsage
+    ? groupUsage.usedTotal
+    : state?.used_total_discount_krw || 0;
+
+  const remTotalLimit =
+    activeTier.total_monthly_limit != null
+      ? Math.max(0, activeTier.total_monthly_limit - usedTotal)
+      : Infinity;
+
+  const benefitUsage = groupUsage
+    ? groupUsage.usedByBenefit[benefit.benefit_id] || { used_krw: 0, used_count: 0 }
+    : (state?.used_by_benefit || {})[benefit.benefit_id] || { used_krw: 0, used_count: 0 };
+
+  const usedKrw = benefitUsage.used_krw || 0;
+  const usedCount = benefitUsage.used_count || 0;
+
+  const remBenefitLimit =
+    benefit.monthly_limit_krw != null
+      ? Math.max(0, benefit.monthly_limit_krw - usedKrw)
+      : Infinity;
+
+  const effectiveRemLimit = Math.min(remBenefitLimit, remTotalLimit);
+  const isCountExhausted =
+    benefit.monthly_count_limit != null && usedCount >= benefit.monthly_count_limit;
+  const isExhausted = effectiveRemLimit <= 0 || isCountExhausted;
+
+  return {
+    isTierMet,
+    usedTotal,
+    usedKrw,
+    usedCount,
+    remTotalLimit,
+    remBenefitLimit,
+    effectiveRemLimit,
+    isCountExhausted,
+    isExhausted,
+  };
+}
+
+function isBaseAllMerchantBenefit(b) {
+  const noBrands = !Array.isArray(b.match_brands) || b.match_brands.length === 0;
+  const hasAll = Array.isArray(b.match_categories) && b.match_categories.includes("all");
+  return noBrands && hasAll && !b.additive_with_base;
+}
+
+function computeBenefitDirectKrw(b, amountKrw, effectiveRemLimit, userSettings) {
+  let rawKrw = 0;
+  if (b.reward_type === "mileage" && b.mileage_per_krw_unit?.unit_krw) {
+    const miles =
+      Math.floor(amountKrw / b.mileage_per_krw_unit.unit_krw) *
+      b.mileage_per_krw_unit.miles;
+    const mileVal =
+      userSettings.mileage_value_krw?.[b.mileage_program] ??
+      userSettings.mileage_value_krw?.default ??
+      15;
+    rawKrw = miles * mileVal;
+  } else {
+    const pctPart = b.rate_percent ? amountKrw * (b.rate_percent / 100) : 0;
+    const flatPart = b.flat_discount_krw || 0;
+    rawKrw = (pctPart + flatPart) * (b.point_value_krw ?? 1.0);
+  }
+  const perTxCap = b.max_discount_per_tx ?? Infinity;
+  return Math.round(Math.min(rawKrw, perTxCap, effectiveRemLimit));
 }
 
 function evaluateCard(catalog, state, context, pooledMap, userSettings, options = {}) {
@@ -95,17 +177,18 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
       ? Math.max(0, activeTier.total_monthly_limit - usedTotal)
       : Infinity;
 
-  let bestDirectKrw = 0;
-  let bestBenefit = null;
-  let bestRemLimit = remTotalLimit;
-  let matchedPayMethod = null;
+  // 1단계: 적용 가능한 모든 후보 혜택과 기본 적립(전 가맹점) 후보를 각각 평가
+  const candidates = [];
+  let bestBase = null;
 
   for (const b of catalog.benefits || []) {
     if (requireStackableWithPromo && b.stackable_with_pay_promo === false) continue;
-    if ((state.achieved_tier_index ?? 0) < (b.required_tier_index ?? 0)) continue;
+    const status = getBenefitStatus(catalog, state, b, pooledMap);
+    if (!status.isTierMet) continue;
     if (!matchesMerchant(b, brandId, category)) continue;
     if (!isWithinSchedule(b, now)) continue;
     if (b.min_tx_amount != null && amountKrw < b.min_tx_amount) continue;
+    if (status.isCountExhausted) continue;
 
     let payMethodLabel = null;
     if (Array.isArray(b.required_pay_method) && b.required_pay_method.length > 0) {
@@ -115,44 +198,52 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
       payMethodLabel = available;
     }
 
-    const benefitUsage = groupUsage
-      ? groupUsage.usedByBenefit[b.benefit_id] || { used_krw: 0, used_count: 0 }
-      : (state.used_by_benefit || {})[b.benefit_id] || { used_krw: 0, used_count: 0 };
+    const directKrw = computeBenefitDirectKrw(b, amountKrw, status.effectiveRemLimit, userSettings);
+    const cand = {
+      benefit: b,
+      directKrw,
+      effectiveRemLimit: status.effectiveRemLimit,
+      payMethodLabel,
+    };
+    candidates.push(cand);
 
-    if (b.monthly_count_limit != null && benefitUsage.used_count >= b.monthly_count_limit) {
-      continue;
+    if (isBaseAllMerchantBenefit(b) && directKrw > 0) {
+      if (!bestBase || directKrw > bestBase.directKrw) {
+        bestBase = cand;
+      }
+    }
+  }
+
+  // 2단계: 일반 혜택(단독) vs 추가 적립형(기본 적립과 합산) 중 최고 혜택 선택
+  let bestDirectKrw = 0;
+  let bestBenefitUsedKrw = 0;
+  let bestBenefit = null;
+  let bestStackedBase = null;
+  let bestRemLimit = remTotalLimit;
+  let matchedPayMethod = null;
+
+  for (const cand of candidates) {
+    const b = cand.benefit;
+    let totalCandKrw = cand.directKrw;
+    let stackedBase = null;
+
+    if (
+      b.additive_with_base === true &&
+      bestBase &&
+      bestBase.benefit.benefit_id !== b.benefit_id &&
+      cand.directKrw > 0
+    ) {
+      totalCandKrw = Math.round(Math.min(cand.directKrw + bestBase.directKrw, remTotalLimit));
+      stackedBase = bestBase;
     }
 
-    const remBenefitLimit =
-      b.monthly_limit_krw != null
-        ? Math.max(0, b.monthly_limit_krw - (benefitUsage.used_krw || 0))
-        : Infinity;
-
-    let rawKrw = 0;
-    if (b.reward_type === "mileage" && b.mileage_per_krw_unit?.unit_krw) {
-      const miles =
-        Math.floor(amountKrw / b.mileage_per_krw_unit.unit_krw) *
-        b.mileage_per_krw_unit.miles;
-      const mileVal =
-        userSettings.mileage_value_krw?.[b.mileage_program] ??
-        userSettings.mileage_value_krw?.default ??
-        15;
-      rawKrw = miles * mileVal;
-    } else {
-      const pctPart = b.rate_percent ? amountKrw * (b.rate_percent / 100) : 0;
-      const flatPart = b.flat_discount_krw || 0;
-      rawKrw = (pctPart + flatPart) * (b.point_value_krw ?? 1.0);
-    }
-
-    const perTxCap = b.max_discount_per_tx ?? Infinity;
-    const effectiveRemLimit = Math.min(remBenefitLimit, remTotalLimit);
-    const directKrw = Math.round(Math.min(rawKrw, perTxCap, effectiveRemLimit));
-
-    if (directKrw > bestDirectKrw) {
-      bestDirectKrw = directKrw;
+    if (totalCandKrw > bestDirectKrw) {
+      bestDirectKrw = totalCandKrw;
+      bestBenefitUsedKrw = cand.directKrw; // 추가 적립 혜택 한도에서는 추가분만 차감
       bestBenefit = b;
-      bestRemLimit = effectiveRemLimit;
-      matchedPayMethod = payMethodLabel;
+      bestStackedBase = stackedBase;
+      bestRemLimit = cand.effectiveRemLimit;
+      matchedPayMethod = cand.payMethodLabel;
     }
   }
 
@@ -166,8 +257,10 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
 
     if (v.value_krw > bestDirectKrw) {
       bestDirectKrw = v.value_krw;
+      bestBenefitUsedKrw = 0;
       appliedVoucher = v;
       bestBenefit = null;
+      bestStackedBase = null;
       bestRemLimit = v.value_krw;
     }
   }
@@ -194,10 +287,23 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
     warnings.unshift("백화점·마트·역사 등 입점 매장 감지: 카드 할인 제외 대상일 수 있습니다.");
   }
 
+  const matchedTitle = appliedVoucher
+    ? `[바우처] ${appliedVoucher.title}`
+    : bestStackedBase
+      ? `${bestBenefit.title} + ${bestStackedBase.benefit.title}`
+      : bestBenefit?.title || "기본/혜택 없음";
+
+  const baseReason = appliedVoucher
+    ? `${appliedVoucher.title} 즉시 적용`
+    : bestStackedBase
+      ? `${bestBenefit.title} (${bestBenefitUsedKrw.toLocaleString()}원) + ${bestStackedBase.benefit.title} (${bestStackedBase.directKrw.toLocaleString()}원)`
+      : bestBenefit?.title || "매칭 혜택 없음";
+
   return {
     type: "card",
     id: state.card_id,
     matchedBenefitId: bestBenefit?.benefit_id || null,
+    benefitUsedKrw: bestBenefitUsedKrw,
     name: `${catalog.issuer} ${catalog.card_name}${state.owner_type === "family" ? " (가족)" : ""}`,
     directSavingsKrw: bestDirectKrw,
     boostValueKrw,
@@ -205,12 +311,8 @@ function evaluateCard(catalog, state, context, pooledMap, userSettings, options 
     effectiveRatePercent: amountKrw > 0 ? Number(((totalValueKrw / amountKrw) * 100).toFixed(2)) : 0,
     remainingLimitKrw: bestRemLimit,
     requiredPayMethod: matchedPayMethod,
-    matchedTitle: appliedVoucher ? `[바우처] ${appliedVoucher.title}` : bestBenefit?.title || "기본/혜택 없음",
-    reason: boostReason
-      ? `${appliedVoucher ? appliedVoucher.title : bestBenefit?.title || "기본 결제"} + ${boostReason}`
-      : appliedVoucher
-        ? `${appliedVoucher.title} 즉시 적용`
-        : bestBenefit?.title || "매칭 혜택 없음",
+    matchedTitle,
+    reason: boostReason ? `${baseReason} + ${boostReason}` : baseReason,
     warnings,
     lastSyncedAt: state.last_synced_at || null,
   };
