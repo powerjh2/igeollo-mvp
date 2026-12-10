@@ -1,5 +1,5 @@
 // src/app.js
-import { recommendPayment } from "./recommender.js";
+import { recommendPayment, buildPooledUsageMap, getBenefitStatus } from "./recommender.js";
 import {
   BRAND_DICTIONARY,
   CORE_CATEGORIES,
@@ -20,6 +20,7 @@ import {
   addParsedCard,
   updateCardCatalog,
   updateCardState,
+  resetCardMonthlyUsage,
   deleteCard,
   recordPaymentComplete,
   deletePaymentHistory,
@@ -240,7 +241,7 @@ function initSwipeNavigation() {
   viewport.addEventListener("touchcancel", finishSwipe, { passive: true });
 }
 
-/** PWA 뒤로가기 2회 종료 가드 (사용자 제스처 기반 pushState로 크롬 정책 대응) */
+/** PWA 뒤로가기 2회 종료 가드 */
 function armBackGuard() {
   if (backGuardArmed) return;
   try {
@@ -388,10 +389,12 @@ async function fetchNearbyPlaces() {
   );
 }
 
-/** 2. 홈 화면: 한글화된 내 브랜드 6개 압축 + 카테고리별 전체 펼침 + 샘플 배너 #1 */
+/** 2. 홈 화면: 실적 구간·잔여 한도가 연동된 내 브랜드 바로가기 */
 function renderHome() {
   const customLabels = getMergedBrandLabels();
   const brandMap = new Map();
+  const catalogMap = new Map((store.cardCatalogs || []).map((c) => [c.card_id, c]));
+  const pooledMap = buildPooledUsageMap(store.userCardStates || []);
 
   for (const g of store.userGifticons.filter((x) => x.status === "active")) {
     const info = resolveBrandInfo(g.brand_id, customLabels, "all");
@@ -402,30 +405,56 @@ function renderHome() {
       priority: 999,
       hasGifticon: true,
       maxRate: 0,
+      hasExhaustedBenefit: false,
     });
   }
 
-  for (const c of store.cardCatalogs) {
+  for (const st of store.userCardStates || []) {
+    const c = catalogMap.get(st.card_id);
+    if (!c) continue;
+
+    // 기본 적립률 계산 (추가 적립 합산 표시용)
+    let activeBaseRate = 0;
     for (const b of c.benefits || []) {
-      const fallbackCat = Array.isArray(b.match_categories) ? b.match_categories[0] : "all";
-      const rate = Number(b.rate_percent) || 0;
-      for (const rawId of b.match_brands || []) {
-        const info = resolveBrandInfo(rawId, customLabels, fallbackCat);
-        const existing = brandMap.get(info.brandId);
-        if (existing) {
-          existing.maxRate = Math.max(existing.maxRate || 0, rate);
-          continue;
-        }
-        brandMap.set(info.brandId, {
-          brandId: info.brandId,
-          name: info.name,
-          category: info.category === "all" ? fallbackCat : info.category,
-          priority: info.priority,
-          hasGifticon: false,
-          maxRate: rate,
-        });
+      const noBrands = !Array.isArray(b.match_brands) || b.match_brands.length === 0;
+      const isBase = noBrands && Array.isArray(b.match_categories) && b.match_categories.includes("all") && !b.additive_with_base;
+      if (!isBase) continue;
+      const stInfo = getBenefitStatus(c, st, b, pooledMap);
+      if (stInfo.isTierMet && !stInfo.isExhausted) {
+        activeBaseRate = Math.max(activeBaseRate, Number(b.rate_percent) || 0);
       }
     }
+
+    for (const b of c.benefits || []) {
+      const fallbackCat = Array.isArray(b.match_categories) ? b.match_categories[0] : "all";
+      const stInfo = getBenefitStatus(c, st, b, pooledMap);
+      const rawRate = Number(b.rate_percent) || 0;
+      const effectiveRate = b.additive_with_base ? rawRate + activeBaseRate : rawRate;
+      const isAvailableNow = stInfo.isTierMet && !stInfo.isExhausted;
+
+      for (const rawId of b.match_brands || []) {
+        const info = resolveBrandInfo(rawId, customLabels, fallbackCat);
+        let entry = brandMap.get(info.brandId);
+        if (!entry) {
+          entry = {
+            brandId: info.brandId,
+            name: info.name,
+            category: info.category === "all" ? fallbackCat : info.category,
+            priority: info.priority,
+            hasGifticon: false,
+            maxRate: 0,
+            hasExhaustedBenefit: false,
+          };
+          brandMap.set(info.brandId, entry);
+        }
+        if (isAvailableNow) {
+          entry.maxRate = Math.max(entry.maxRate, effectiveRate);
+        } else if (stInfo.isTierMet && stInfo.isExhausted && effectiveRate >= 5) {
+          entry.hasExhaustedBenefit = true;
+        }
+      }
+    }
+
     for (const v of c.vouchers || []) {
       const fallbackCat = Array.isArray(v.match_categories) ? v.match_categories[0] : "hotel";
       for (const rawId of v.match_brands || []) {
@@ -438,6 +467,7 @@ function renderHome() {
           priority: info.priority,
           hasGifticon: false,
           maxRate: 0,
+          hasExhaustedBenefit: false,
         });
       }
     }
@@ -458,12 +488,22 @@ function renderHome() {
     toggleBtn.classList.add("hidden");
   }
 
-  const renderChip = (b) => `
-    <button data-brand-id="${esc(b.brandId)}" class="px-3.5 py-2 rounded-2xl bg-white border border-slate-200/80 shadow-xs text-xs font-extrabold text-[#0F172A] flex items-center gap-1.5 active:scale-95 transition">
-      <span>${esc(b.name)}</span>
-      ${b.hasGifticon ? '<span class="px-1.5 py-0.5 text-[10px] font-extrabold rounded-md bg-[#FF5A36]/12 text-[#FF5A36]">쿠폰</span>' : ""}
-      ${!b.hasGifticon && b.maxRate >= 10 ? `<span class="text-[10px] font-extrabold text-[#1B56FD]">${b.maxRate}%</span>` : ""}
-    </button>`;
+  const renderChip = (b) => {
+    const rateDisplay = Number((b.maxRate || 0).toFixed(1));
+    let badge = "";
+    if (b.hasGifticon) {
+      badge = '<span class="px-1.5 py-0.5 text-[10px] font-extrabold rounded-md bg-[#FF5A36]/12 text-[#FF5A36]">쿠폰</span>';
+    } else if (rateDisplay >= 10) {
+      badge = `<span class="text-[10px] font-extrabold text-[#1B56FD]">${rateDisplay}%</span>`;
+    } else if (rateDisplay === 0 && b.hasExhaustedBenefit) {
+      badge = '<span class="px-1.5 py-0.5 text-[9px] font-extrabold rounded-md bg-slate-100 text-slate-400">한도소진</span>';
+    }
+    return `
+      <button data-brand-id="${esc(b.brandId)}" class="px-3.5 py-2 rounded-2xl bg-white border border-slate-200/80 shadow-xs text-xs font-extrabold text-[#0F172A] flex items-center gap-1.5 active:scale-95 transition">
+        <span>${esc(b.name)}</span>
+        ${badge}
+      </button>`;
+  };
 
   if (myBrands.length === 0) {
     $("my-brands-grid").innerHTML = `<span class="text-xs text-slate-400">등록된 특화 브랜드가 없습니다. 우측 상단 '+ AI 등록'으로 추가해 보세요.</span>`;
@@ -544,7 +584,7 @@ function renderHome() {
   bindSampleAdClicks(homeAd);
 }
 
-/** 3. 결제 이력 탭 렌더링 (월 이동 + 수단별 필터 + 맞춤 카드 CPA 샘플 #3) */
+/** 3. 결제 이력 탭 렌더링 */
 function formatKoreanDateHeader(isoStr) {
   const d = new Date(isoStr);
   const days = ["일", "월", "화", "수", "목", "금", "토"];
@@ -729,6 +769,7 @@ function renderHistory() {
   $("history-list").querySelectorAll("[data-del-tx]").forEach((btn) => {
     btn.addEventListener("click", () => {
       deletePaymentHistory(store, btn.dataset.delTx);
+      renderHome();
       renderHistory();
       renderWallet();
       showToast("결제 기록을 취소하고 한도를 복원했습니다.");
@@ -736,7 +777,7 @@ function renderHistory() {
   });
 }
 
-/** 4. 결제 완료 게임형 타격감/임팩트 오버레이 (바깥 영역 터치 시 수동 닫기) */
+/** 4. 결제 완료 임팩트 오버레이 (바깥 영역 터치 시 수동 닫기) */
 function playCheckoutImpact({ opt, amountKrw }) {
   try {
     navigator.vibrate?.([18, 35, 65]);
@@ -858,7 +899,7 @@ function playCheckoutImpact({ opt, amountKrw }) {
   };
 }
 
-/** 5. 추천 결과 바텀시트 (+ 하단 쿠폰 제휴 CPS 샘플 #2) */
+/** 5. 추천 결과 바텀시트 */
 function openLightbox(src) {
   if (!src) return;
   $("lightbox-img").src = src;
@@ -1029,6 +1070,7 @@ function renderRecommendationResult() {
       const opt = result.recommendations[Number(btn.dataset.completeIdx)];
       recordPaymentComplete(store, opt, amountKrw, activeMerchant);
       historyYearMonth = getCurrentYearMonth();
+      renderHome();
       renderHistory();
       renderWallet();
       $("result-sheet").classList.add("hidden");
@@ -1126,7 +1168,7 @@ function renderWallet() {
       <h2 class="text-sm font-extrabold">보유 카드 (${store.userCardStates.length})</h2>
       <button id="btn-add-card-quick" class="text-xs font-extrabold text-[#1B56FD]">+ PDF·캡처 등록</button>
     </div>
-    <p class="text-[11px] text-slate-400">카드를 누르면 혜택 요약 확인·직접 수정이 가능합니다. (추후 공용 DB 카드 검색 지원 예정)</p>
+    <p class="text-[11px] text-slate-400">카드를 누르면 혜택 요약·잔여 한도 확인 및 직접 수정이 가능합니다.</p>
     <div class="space-y-3">
       ${store.userCardStates
         .map((st, idx) => {
@@ -1141,7 +1183,10 @@ function renderWallet() {
           };
           const rateTxt = calcBoostRateText(boost.remaining_spend_krw, boost.reward_value_krw);
           const tierObj = (cat.prev_month_tiers || []).find((t) => t.tier_index === (st.achieved_tier_index ?? 0));
-          const tierLabel = tierObj ? `실적 ${((tierObj.min_spend || 0) / 10000).toLocaleString()}만원 구간` : "기본 구간";
+          const tierLabel = tierObj && tierObj.min_spend > 0
+            ? `실적 ${(tierObj.min_spend / 10000).toLocaleString()}만원↑`
+            : "실적 무관";
+          const usedMonth = st.used_total_discount_krw || 0;
 
           return `
           <div class="p-3.5 rounded-2xl bg-[#F4F6FA] space-y-2.5">
@@ -1152,7 +1197,7 @@ function renderWallet() {
                   <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white text-[#1B56FD]">상세·수정 &gt;</span>
                 </div>
                 <div class="text-[11px] text-slate-500 mt-0.5">
-                  혜택 ${cat.benefits?.length || 0}건 · 바우처 ${cat.vouchers?.length || 0}건 · ${tierLabel}
+                  혜택 ${cat.benefits?.length || 0}건 · ${tierLabel} ${usedMonth > 0 ? `· 월 혜택 ${usedMonth.toLocaleString()}원 사용` : ""}
                 </div>
               </button>
               <button data-del-card="${esc(st.card_id)}" class="text-[11px] font-bold text-slate-400 px-1.5 py-1">삭제</button>
@@ -1263,10 +1308,11 @@ function renderWallet() {
         </div>
         <div class="p-2.5 rounded-xl bg-blue-50/60">
           <span class="font-extrabold text-[#1B56FD]">3단계 · 정량 가치(원화 환산) 1~3순위 비교</span><br/>
-          • <strong>보유 카드 혜택</strong> vs <strong>지역상품권(선할인+페이백)</strong>의 실제 원화 절감액을 계산해 높은 순으로 추천합니다.<br/>
+          • <strong>보유 카드 혜택(기본+추가 합산형 포함)</strong> vs <strong>지역상품권(선할인+페이백)</strong>의 실제 원화 절감액을 계산해 높은 순으로 추천합니다.<br/>
           • 절감액 차이가 <strong>100원 미만 동점</strong>이면 ① 잔여 한도가 넉넉한 수단 → ② 제외 조건이 적은 수단 순으로 정렬합니다.
         </div>
         <div class="p-2.5 rounded-xl bg-slate-50 space-y-1">
+          <div><strong>• 월별 한도 자동 초기화:</strong> 매월 1일이 되면 카드별 월간 사용 한도가 자동 리셋됩니다.</div>
           <div><strong>• 지역상품권 아껴 쓰기:</strong> ON 시, 카드 혜택이 <strong>3% 이상</strong>이면 상품권은 일반 가맹점용으로 남기도록 후순위로 내립니다.</div>
           <div><strong>• 실적 채우기 부스트:</strong> <code class="bg-white px-1 rounded">min(결제액, 잔여실적) × (보상가치 ÷ 잔여실적)</code>의 한계효율을 직접 할인액에 더해 추천합니다.</div>
         </div>
@@ -1552,7 +1598,7 @@ function renderGifticonDetailModal() {
   });
 }
 
-/** 8. 보유카드 상세 요약 및 직접 수정 팝업 */
+/** 8. 보유카드 상세 요약 · 잔여 한도 확인 · 직접 수정 팝업 */
 function openCardDetailModal(cardId) {
   activeDetailCardId = cardId;
   editingBenefitId = null;
@@ -1560,7 +1606,16 @@ function openCardDetailModal(cardId) {
   renderCardDetailModal();
 }
 
-function renderBenefitEditForm(b, isNew = false) {
+function renderBenefitEditForm(b, tiers, isNew = false) {
+  const tierOptions = tiers
+    .map(
+      (t) =>
+        `<option value="${t.tier_index}" ${(b.required_tier_index ?? 0) === t.tier_index ? "selected" : ""}>${
+          t.min_spend ? `${(t.min_spend / 10000).toLocaleString()}만원↑ 구간` : "실적 무관"
+        }</option>`
+    )
+    .join("");
+
   return `
     <div class="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200 space-y-2.5 text-xs">
       <div class="font-extrabold text-[#1B56FD]">${isNew ? "신규 혜택 직접 추가" : "혜택 직접 수정"}</div>
@@ -1587,8 +1642,16 @@ function renderBenefitEditForm(b, isNew = false) {
         </label>
       </div>
       <label class="block space-y-1">
+        <span class="text-[11px] font-bold text-slate-500">필요 전월 실적 구간</span>
+        <select id="ed-b-tier" class="w-full px-3 py-2 rounded-xl bg-white font-bold">${tierOptions}</select>
+      </label>
+      <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white cursor-pointer">
+        <span class="text-[11px] font-bold text-slate-700">기본 적립과 합산 (추가 적립형)</span>
+        <input id="ed-b-additive" type="checkbox" ${b.additive_with_base ? "checked" : ""} class="w-4 h-4 accent-[#1B56FD]" />
+      </label>
+      <label class="block space-y-1">
         <span class="text-[11px] font-bold text-slate-500">대상 브랜드 (쉼표 구분, 비우면 업종 전체)</span>
-        <input id="ed-b-brands" type="text" placeholder="예: starbucks, emart" value="${esc((b.match_brands || []).join(", "))}" class="w-full px-3 py-2 rounded-xl bg-white font-semibold" />
+        <input id="ed-b-brands" type="text" placeholder="예: taxi, kakaot, ut" value="${esc((b.match_brands || []).join(", "))}" class="w-full px-3 py-2 rounded-xl bg-white font-semibold" />
       </label>
       <label class="block space-y-1">
         <span class="text-[11px] font-bold text-slate-500">제외 조건 (줄바꿈 구분)</span>
@@ -1610,6 +1673,7 @@ function renderCardDetailModal() {
   }
 
   const customLabels = cat.brand_labels || {};
+  const pooledMap = buildPooledUsageMap(store.userCardStates || []);
   $("card-detail-title").textContent = `${cat.issuer} ${cat.card_name}`;
 
   const tiers = cat.prev_month_tiers?.length
@@ -1625,9 +1689,12 @@ function renderCardDetailModal() {
             flat_discount_krw: null,
             monthly_limit_krw: 10000,
             min_tx_amount: null,
+            required_tier_index: st.achieved_tier_index ?? 0,
+            additive_with_base: false,
             match_brands: [],
             exclusions: [],
           },
+          tiers,
           true
         )
       : "";
@@ -1635,9 +1702,10 @@ function renderCardDetailModal() {
   const benefitsHtml = (cat.benefits || [])
     .map((b) => {
       if (editingBenefitId === b.benefit_id) {
-        return renderBenefitEditForm(b, false);
+        return renderBenefitEditForm(b, tiers, false);
       }
 
+      const stInfo = getBenefitStatus(cat, st, b, pooledMap);
       const brandNames =
         Array.isArray(b.match_brands) && b.match_brands.length
           ? b.match_brands.map((id) => resolveBrandInfo(id, customLabels).name)
@@ -1651,17 +1719,30 @@ function renderCardDetailModal() {
       const limitLabel = b.monthly_limit_krw != null ? `월 ${b.monthly_limit_krw.toLocaleString()}원 한도` : "한도 제한 없음";
       const minLabel = b.min_tx_amount ? `건당 ${b.min_tx_amount.toLocaleString()}원↑` : null;
 
+      let remBadge = "";
+      if (!stInfo.isTierMet) {
+        remBadge = `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">실적 미달(비활성)</span>`;
+      } else if (b.monthly_limit_krw != null) {
+        const rem = Math.max(0, b.monthly_limit_krw - stInfo.usedKrw);
+        remBadge =
+          rem <= 0
+            ? `<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-600 text-[10px] font-extrabold tabular-nums">한도 소진 (0 / ${b.monthly_limit_krw.toLocaleString()}원)</span>`
+            : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-extrabold tabular-nums">잔여 ${rem.toLocaleString()} / ${b.monthly_limit_krw.toLocaleString()}원</span>`;
+      }
+
       return `
-      <div class="p-3.5 rounded-2xl bg-white border border-slate-200/80 space-y-2">
+      <div class="p-3.5 rounded-2xl bg-white border ${!stInfo.isTierMet ? "border-amber-200 opacity-80" : "border-slate-200/80"} space-y-2">
         <div class="flex items-start justify-between gap-2">
-          <div class="space-y-0.5">
+          <div class="space-y-1">
             <div class="text-xs font-extrabold text-[#0F172A]">${esc(b.title)}</div>
-            <div class="flex flex-wrap gap-1.5 text-[11px] font-bold">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
               <span class="text-[#1B56FD]">${rateLabel}</span>
+              ${b.additive_with_base ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">+기본적립 합산</span>` : ""}
               <span class="text-slate-400">·</span>
               <span class="text-slate-600">${limitLabel}</span>
               ${minLabel ? `<span class="text-slate-400">·</span><span class="text-slate-600">${minLabel}</span>` : ""}
             </div>
+            ${remBadge ? `<div>${remBadge}</div>` : ""}
           </div>
           <div class="flex gap-1 shrink-0">
             <button data-edit-b="${esc(b.benefit_id)}" class="px-2.5 py-1 rounded-lg bg-[#F4F6FA] text-[11px] font-bold text-[#1B56FD]">수정</button>
@@ -1707,6 +1788,9 @@ function renderCardDetailModal() {
       </div>`
     : "";
 
+  const totalUsedMonth = st.used_total_discount_krw || 0;
+  const benefitUsageCount = Object.values(st.used_by_benefit || {}).reduce((s, u) => s + (u.used_krw || 0), 0);
+
   $("card-detail-body").innerHTML = `
     <div class="p-4 rounded-2xl bg-white border border-slate-200/80 space-y-3 text-xs">
       <div class="grid grid-cols-2 gap-2">
@@ -1737,6 +1821,18 @@ function renderCardDetailModal() {
             .join("")}
         </div>
       </div>
+
+      <!-- 이번 달 사용 한도 현황 & 수동 초기화 -->
+      <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#F4F6FA]">
+        <div>
+          <div class="text-[10px] font-bold text-slate-500">이번 달 누적 사용 혜택 (${esc(st.usage_month || getCurrentYearMonth())})</div>
+          <div class="text-xs font-extrabold text-[#0F172A] tabular-nums">${Math.max(totalUsedMonth, benefitUsageCount).toLocaleString()}원 사용됨</div>
+        </div>
+        <button id="btn-reset-card-usage" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-extrabold text-slate-700 active:scale-95">
+          사용 한도 초기화
+        </button>
+      </div>
+
       <button id="btn-save-card-meta" class="w-full py-2.5 rounded-xl bg-[#0F172A] text-white text-xs font-extrabold active:scale-[0.99]">
         카드명 변경 저장
       </button>
@@ -1761,17 +1857,17 @@ function renderCardDetailModal() {
     </div>
 
     <details class="p-3.5 rounded-2xl bg-white border border-slate-200/80">
-      <summary class="text-xs font-extrabold text-slate-600 cursor-pointer">추출 데이터(JSON) 원문 보기 · 비교용</summary>
+      <summary class="text-xs font-extrabold text-slate-600 cursor-pointer">추출 데이터 + 한도 상태(JSON) 원문 보기</summary>
       <div class="mt-2.5 space-y-2">
         <button id="btn-copy-card-json" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold">JSON 전체 복사</button>
-        <pre class="p-3 rounded-xl bg-slate-950 text-emerald-300 text-[10px] overflow-x-auto max-h-60 select-text">${esc(JSON.stringify(cat, null, 2))}</pre>
+        <pre class="p-3 rounded-xl bg-slate-950 text-emerald-300 text-[10px] overflow-x-auto max-h-60 select-text">${esc(JSON.stringify({ catalog: cat, state: st }, null, 2))}</pre>
       </div>
     </details>`;
 
-  bindCardDetailEvents(cat);
+  bindCardDetailEvents(cat, st);
 }
 
-function bindCardDetailEvents(cat) {
+function bindCardDetailEvents(cat, st) {
   $("btn-save-card-meta")?.addEventListener("click", () => {
     updateCardCatalog(store, cat.card_id, (c) => {
       c.issuer = $("cd-issuer").value.trim() || c.issuer;
@@ -1782,12 +1878,21 @@ function bindCardDetailEvents(cat) {
     showToast("카드 기본 정보를 저장했습니다.");
   });
 
+  $("btn-reset-card-usage")?.addEventListener("click", () => {
+    resetCardMonthlyUsage(store, cat.card_id);
+    renderHome();
+    renderWallet();
+    renderCardDetailModal();
+    showToast("이번 달 카드 사용 한도를 초기화했습니다.");
+  });
+
   document.querySelectorAll("[data-select-tier]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.selectTier);
       updateCardState(store, cat.card_id, (s) => {
         s.achieved_tier_index = idx;
       });
+      renderHome();
       renderWallet();
       renderCardDetailModal();
       showToast("전월 실적 구간을 변경했습니다.");
@@ -1828,6 +1933,8 @@ function bindCardDetailEvents(cat) {
       flat_discount_krw: $("ed-b-flat").value !== "" ? Number($("ed-b-flat").value) : null,
       monthly_limit_krw: $("ed-b-limit").value !== "" ? Number($("ed-b-limit").value) : null,
       min_tx_amount: $("ed-b-min").value !== "" ? Number($("ed-b-min").value) : null,
+      required_tier_index: Number($("ed-b-tier")?.value || 0),
+      additive_with_base: Boolean($("ed-b-additive")?.checked),
       match_brands: rawBrands.length ? rawBrands : null,
       exclusions,
     };
@@ -1839,7 +1946,6 @@ function bindCardDetailEvents(cat) {
           benefit_id: `b_manual_${Date.now()}`,
           match_categories: ["all"],
           reward_type: "discount",
-          required_tier_index: 0,
           ...fields,
         });
       } else {
@@ -1883,8 +1989,8 @@ function bindCardDetailEvents(cat) {
 
   $("btn-copy-card-json")?.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(cat, null, 2));
-      showToast("카드 JSON을 클립보드에 복사했습니다.");
+      await navigator.clipboard.writeText(JSON.stringify({ catalog: cat, state: st }, null, 2));
+      showToast("카드 데이터 및 상태 JSON을 복사했습니다.");
     } catch {
       showToast("복사 권한이 없습니다. 아래 텍스트를 직접 선택해 주세요.");
     }
@@ -2017,7 +2123,6 @@ async function handleFileUpload(fileList) {
       }),
     });
 
-    // 카드 분석용 분할 이미지는 전송 직후 참조를 끊어 즉시 폐기 (저장 안 함)
     filesToSend = [];
 
     const rawText = await res.text();
@@ -2117,7 +2222,7 @@ function renderParsedPreview(mode, p, imageDataUrl = null) {
       <div class="p-3.5 rounded-2xl bg-[#F4F6FA] space-y-1.5">
         <div class="text-xs font-extrabold text-[#1B56FD]">추출된 혜택 ${benefits.length}건 · 바우처 ${p.vouchers?.length || 0}건</div>
         <ul class="text-[11px] text-slate-600 space-y-1 max-h-32 overflow-y-auto">
-          ${benefits.map((b) => `<li>• ${esc(b.title)} ${b.rate_percent ? `(${b.rate_percent}%)` : ""} ${b.monthly_limit_krw ? `· 월 ${b.monthly_limit_krw.toLocaleString()}원` : ""}</li>`).join("") || "<li>추출된 혜택 없음</li>"}
+          ${benefits.map((b) => `<li>• ${esc(b.title)} ${b.rate_percent ? `(${b.rate_percent}%${b.additive_with_base ? " +기본합산" : ""})` : ""} ${b.monthly_limit_krw ? `· 월 ${b.monthly_limit_krw.toLocaleString()}원` : ""}</li>`).join("") || "<li>추출된 혜택 없음</li>"}
         </ul>
       </div>
       ${
